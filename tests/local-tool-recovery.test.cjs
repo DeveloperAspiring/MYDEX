@@ -1,0 +1,11 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),http=require('node:http');
+const {LocalProxy}=require('../src/local-proxy.cjs');
+test('gateway delivers nested exec and rejected-argument feedback without dropping HTTP or replaying a request',async t=>{
+ let calls=0,args;const server=http.createServer((req,res)=>{req.resume();req.on('end',()=>{calls++;res.setHeader('content-type','application/json');res.end(JSON.stringify({id:'reply',output:[{type:'function_call',id:'fc',call_id:'c1',name:'exec',arguments:JSON.stringify(args)}]}));});});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ const observed=[],proxy=new LocalProxy({baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'local',timeoutMs:5000},{onToolDiagnostic:d=>{observed.push(d);throw Error('UI observer failure');}});await proxy.start();t.after(async()=>{await proxy.stop();await new Promise(r=>server.close(r));});
+ const request=()=>fetch(proxy.baseUrl+'/responses',{method:'POST',body:JSON.stringify({model:'local',tools:[{type:'custom',name:'exec'}]})});
+ args={arguments:{input:'text("UTF8 한글🙂");'}};let response=await request();assert.equal(response.status,200);let body=await response.json();assert.equal(body.output[0].input,args.arguments.input);assert.equal(body.output[0].call_id,'c1');assert.equal(proxy.diagnostics.length,1);assert.equal(observed[0].code,'exec_arguments_unwrapped');
+ args={input:'PRIVATE_UNTRUSTED_SOURCE',extra:true};response=await request();body=await response.json();assert.match(body.output[0].input,/MYDEX_INVALID_TOOL_ARGUMENTS/);assert(!JSON.stringify(body).includes('PRIVATE_UNTRUSTED_SOURCE'));assert.equal(calls,2);assert.equal(observed[1].action,'native_tool_error');assert(!JSON.stringify(proxy.diagnostics).includes('PRIVATE_UNTRUSTED_SOURCE'));
+});
+test('tool diagnostics retain only bounded metadata and never accept raw arguments into the ring',()=>{const p=new LocalProxy({baseUrl:'http://127.0.0.1:1/v1',model:'local',timeoutMs:1000});for(let i=0;i<140;i++)p.toolDiagnostic({code:'exec_arguments_rejected',tool:'exec',call_id:'call'+i,action:'native_tool_error',arguments:'SECRET_INPUT',source:'SECRET_SOURCE'});assert.equal(p.diagnostics.length,128);assert.equal(p.diagnostics[0].call_id,'call12');assert(!JSON.stringify(p.diagnostics).includes('SECRET'));});

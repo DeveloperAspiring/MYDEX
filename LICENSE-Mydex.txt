@@ -1,0 +1,15 @@
+Mydex-specific source, launcher, interface and documentation
+
+No public open-source license has been selected for the independently authored
+Mydex-specific files in this release. Rights remain with their respective
+copyright holders. Providing source for review does not itself grant a new
+public license. The owner may distribute their own application and choose
+additional terms separately. This build does not select those terms for them.
+
+Third-party components are separately licensed. Their original license and
+notice texts accompany this package. Read THIRD-PARTY-NOTICES.md.
+
+Mydex is an independent client. It is not an official OpenAI Codex desktop
+release. No OpenAI account, subscription, trademark or service access is granted
+by this package. The public Codex CLI is used as an unmodified local command
+engine under its accompanying Apache-2.0 license.

@@ -1,0 +1,301 @@
+{
+  "name": "Electron",
+  "version": "45.6.1",
+  "license": "MIT and bundled Chromium/Node third-party licenses",
+  "url": "https://github.com/electron/electron/releases/download/v45.6.1/electron-v45.6.1-win32-x64.zip",
+  "archiveSha256": "e7677a96d51a3c6f4eb6b3d9fc68600f50720e31b9d9ce2f5afab1bbe091348d",
+  "files": [
+    {
+      "path": "LICENSES.chromium.html",
+      "sha256": "18dafa1588a758ede0cd0026f2878c8d613a88b99f05930816307b4ec340228e"
+    },
+    {
+      "path": "vk_swiftshader.dll",
+      "sha256": "416d8adba8d6b0eb7478c4e91ed92fa34d77e9e3ca380dddc515e61f615cc32a"
+    },
+    {
+      "path": "locales/hr.pak",
+      "sha256": "96506f22e560e838ae740bfd72e07ad7a484d4af2d52816a64b9b35742dbf5b3"
+    },
+    {
+      "path": "locales/cs.pak",
+      "sha256": "cdd8eb041d9e2231e737c5cacae51034d3e3935e2c33d31d216caa17e5d941ff"
+    },
+    {
+      "path": "locales/ml.pak",
+      "sha256": "6e3480887885349cd3198c2f608da25bc7722dbad7c1fba695f95e0e6d564b36"
+    },
+    {
+      "path": "locales/el.pak",
+      "sha256": "f8e4cc68aed45935d7311bd98627fce5934ffcc151d109093de689696c890ec0"
+    },
+    {
+      "path": "locales/ru.pak",
+      "sha256": "30e72ac33700097dbc4b6766792acdcc92b5803e1d6fc06dd4e037147c28a419"
+    },
+    {
+      "path": "v8_context_snapshot.bin",
+      "sha256": "c25b3719f11bf02de70e3c4709c96c5f6ce0f8a7a9cee26af99109e798eab656"
+    },
+    {
+      "path": "vulkan-1.dll",
+      "sha256": "1d5c55c6870e7b293cefcd0105d0aff0b1bbe4a2e64cdc378340c54aa0f310ba"
+    },
+    {
+      "path": "locales/lt.pak",
+      "sha256": "2fe1400fc3e0010f30955171124c9c8bf0fbab6aaddfce967b997bdc31fa2977"
+    },
+    {
+      "path": "locales/hi.pak",
+      "sha256": "e55d2c94104b5e4329c5f254cf670caa6414ca1137af260e86adeff986f4292f"
+    },
+    {
+      "path": "locales/tr.pak",
+      "sha256": "86d1ee333441bb8ce2698e3df368823a1a42d54d5cf721396c60afb0ab7ae649"
+    },
+    {
+      "path": "locales/th.pak",
+      "sha256": "f8561245e20980e86ae56f05eed94769f8df92bd5def9716b2ce8bbddd271d27"
+    },
+    {
+      "path": "resources.pak",
+      "sha256": "30e6e20c3d491aadf5500ccc42c95869c7fbe5ff8de790ce95ff7b8dcdbb2dab"
+    },
+    {
+      "path": "locales/sv.pak",
+      "sha256": "e0954024cca50468c5b8683372deaf51567b3cfdc775ee488c327c8f47bbb654"
+    },
+    {
+      "path": "locales/te.pak",
+      "sha256": "301a6b26e82540bc6079c1e210f575950b1dbd8c03437a7817d8446c06c755e7"
+    },
+    {
+      "path": "locales/nb.pak",
+      "sha256": "754820b5f3ec2a19f5a0177026541654bba2a9394a665cd3006e049edd71881d"
+    },
+    {
+      "path": "locales/fi.pak",
+      "sha256": "a3e8bcb525568ba1e1908e8cc57b9e05b3ee3d9245cd74894d0fb485eb79a9a7"
+    },
+    {
+      "path": "locales/es-419.pak",
+      "sha256": "242b283632b0c06ac9fcfb94e729e66cb8c4d66018ce30a055da915cda439748"
+    },
+    {
+      "path": "locales/pl.pak",
+      "sha256": "364ac77a3f7f3aed3f42016b12a4c140dc7e89b0ff197cddfa968269a414cb62"
+    },
+    {
+      "path": "locales/vi.pak",
+      "sha256": "22fa98720da7be5e4762f2ae635e4a484204a19255a44c4ade2f3848c56e7e8e"
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "5154e165bd6c2cc0cfbcd8916498c7abab0497923bafcd5cb07673fe8480087d"
+    },
+    {
+      "path": "locales/de.pak",
+      "sha256": "f2f8c9fdd2e4f964d639b9e1e981d0a2757cec382176f93b4fca451c4265cf93"
+    },
+    {
+      "path": "locales/pt-PT.pak",
+      "sha256": "d92f237b68afc48f2deb3b18fa9540ed5f1f234ea59a85b051d730263a5b8a57"
+    },
+    {
+      "path": "locales/zh-CN.pak",
+      "sha256": "fe9644a1142b457ab63322f08dbd849ee9e05cad7bd49f64296204e6ce2fdefd"
+    },
+    {
+      "path": "locales/af.pak",
+      "sha256": "10121e47f8fe41355dd8f4475907be7adea7f5b25459aa53c9f3ef07dafef05c"
+    },
+    {
+      "path": "version",
+      "sha256": "d991820dee8df87dcbdadba87c8c2b10dc9b127dfef0efbb055d8a6229857c33"
+    },
+    {
+      "path": "locales/ms.pak",
+      "sha256": "e0a46e0f40cf0c197c2a1fcb2adca421a93d2ade3d1333b99489f8b7d4a335d3"
+    },
+    {
+      "path": "vk_swiftshader_icd.json",
+      "sha256": "32d83ff113fef532a9f97e0d2831f8656628ab1c99e9060f0332b1532839afd9"
+    },
+    {
+      "path": "locales/fa.pak",
+      "sha256": "4d70f9508c9afda53f7640a297380e3c9ea5f9826f7a07d5275b972f200660b7"
+    },
+    {
+      "path": "locales/nl.pak",
+      "sha256": "122fc0b9596008b8556822555f8831628c6e10a1f337f03ad81aa1f85f633f02"
+    },
+    {
+      "path": "locales/es.pak",
+      "sha256": "76afec5b52d120fc66b54cadf3efff4f6614f5139df6672599b2471263813709"
+    },
+    {
+      "path": "locales/bg.pak",
+      "sha256": "3f9d18988748118895dc026e4f56a442f078d3a5d564000d177a52ce934346b7"
+    },
+    {
+      "path": "locales/en-GB.pak",
+      "sha256": "e2cf3bd4d2ec7f900c710346362b03bdedf0a46285fd32d9cf6b8fab373b2f20"
+    },
+    {
+      "path": "locales/gu.pak",
+      "sha256": "71d29958f321c014b0d36625c9e7d5af7e42e5ab2d753ecd6bceaf02b64d652d"
+    },
+    {
+      "path": "locales/id.pak",
+      "sha256": "14a0598d1c2fd9118672bfcf23dbc0c867762021ce1cb6f8ac12add2969d5b4e"
+    },
+    {
+      "path": "locales/kn.pak",
+      "sha256": "cc9903cb7a98ac81c08b33d3f88e88f35b290eaf0f5eaa8fab67395b330d88f0"
+    },
+    {
+      "path": "locales/ro.pak",
+      "sha256": "b350fcbbffeb948a47dc113f5ae10eec2be1b9940609b7effe33d8cdb9cb0add"
+    },
+    {
+      "path": "locales/et.pak",
+      "sha256": "f63dba8215ab3e719e8bc0e76e5113270c16a19799e042f5b31c0b6f96431fc1"
+    },
+    {
+      "path": "locales/pt-BR.pak",
+      "sha256": "d6a3e591d5622059e75336f106ba2bed60745752cfd650d21c3e94ab8005771c"
+    },
+    {
+      "path": "locales/sl.pak",
+      "sha256": "4e9d2aa291c653c0b3a92c973e1d5d1ecd1b6c1cc64b569c0ae37a28b6d46bcd"
+    },
+    {
+      "path": "locales/ur.pak",
+      "sha256": "f4d5f15daf9f3dd422f52421b93f0b5f6791a9928facb0e1b6dfd894a3814281"
+    },
+    {
+      "path": "locales/ko.pak",
+      "sha256": "a59783123c869a2a8d901a05e108414573f689732e30e0809be68cc8286794ba"
+    },
+    {
+      "path": "locales/sw.pak",
+      "sha256": "580c759a4004ae1b15145ef6310a31965e4a99ed599572b00d7dcb077b11bc59"
+    },
+    {
+      "path": "locales/mr.pak",
+      "sha256": "7bb875ecd2f725eb037758e261dea1d53c2c6668ccbc6b10fedbb427d0947b8d"
+    },
+    {
+      "path": "dxcompiler.dll",
+      "sha256": "c1b8c03905d2921d91baf7ee84c44195b84b9fc09ee7d1391934dd19d34c1d5c"
+    },
+    {
+      "path": "locales/ta.pak",
+      "sha256": "6ef6497441c04f7dcc18caa552d961c5f22e8b369c97a6632bca6b57d6bd7876"
+    },
+    {
+      "path": "locales/ca.pak",
+      "sha256": "e56e26373d90651c6857820cb948e81c0f011f75203ddfebb4de98acde4e5a49"
+    },
+    {
+      "path": "locales/sk.pak",
+      "sha256": "97ff061baeac4437c53a5d0c332f381dfd1abb212886c785ee92fa8444f6fb3f"
+    },
+    {
+      "path": "d3dcompiler_47.dll",
+      "sha256": "f5c95e919b4ffa1ac71049cd45b9f986d2965e6888395ca2806337985334fa56"
+    },
+    {
+      "path": "locales/fil.pak",
+      "sha256": "808d6f4620a9c4fee771dfcf39f382db42e83f1e66fe206f93797b86c22dea24"
+    },
+    {
+      "path": "locales/sr.pak",
+      "sha256": "847f575be1bb00072c1d8dad3365117b51de7ffa7ea70b09f3a76de44e804467"
+    },
+    {
+      "path": "resources/default_app.asar",
+      "sha256": "eac55d6cfcf4eab7e31a45356567f549ef7eb669e3699226b48a8492ad34f510"
+    },
+    {
+      "path": "locales/bn.pak",
+      "sha256": "e2d4d1c81b0218849880b01c896d1d92c2a28347860cb4d5f37d4c777e4aa7cb"
+    },
+    {
+      "path": "locales/ar.pak",
+      "sha256": "784a63dc8584af9537b12975f948ba6db3d654c2aae21d3b74623c52bbc64ef8"
+    },
+    {
+      "path": "electron_wer.dll",
+      "sha256": "0d3c5c17829ae216d0646c66baf236b21502a4b96525405f1bf23b042b660baa"
+    },
+    {
+      "path": "locales/am.pak",
+      "sha256": "5150bc6cfc63844816e305b9645cb8e15587ff826a2be1d8639f2087bfb0a5da"
+    },
+    {
+      "path": "snapshot_blob.bin",
+      "sha256": "41234e66b70c89201c40f041bd6776f89d55a9a322a7c3078c07b6f886197591"
+    },
+    {
+      "path": "icudtl.dat",
+      "sha256": "e1ed8f674bb8449731b79cae956042da59f9ecbd37c8d3f86586a22b4836e5b2"
+    },
+    {
+      "path": "chrome_200_percent.pak",
+      "sha256": "0627475518ecb15650c05a0c438ce27e84568739657f76ad6faf867b5d95ac4f"
+    },
+    {
+      "path": "locales/da.pak",
+      "sha256": "cdf0ea6c9f400af2374c88e50e0cd0a33d9a1ee58db797ad15f7b1ad99890a96"
+    },
+    {
+      "path": "locales/hu.pak",
+      "sha256": "0d44b7669e37805786b3fe637f2291654c2698b8ec8b57ddec17c1cf4bea5857"
+    },
+    {
+      "path": "locales/he.pak",
+      "sha256": "16306c38e0f3915321e651b17b01f0ab8e58b92d3052c5b53ae54971cdef5358"
+    },
+    {
+      "path": "chrome_100_percent.pak",
+      "sha256": "d3bd0c80348ef27db06e1166f3bc2da9a3ceb18eb43ec1ea4a23bfc0fc613ab5"
+    },
+    {
+      "path": "locales/it.pak",
+      "sha256": "6d32fa9449c74cbe000b912669c0979973f1d0aafe616d7edd7238285b735a03"
+    },
+    {
+      "path": "locales/zh-TW.pak",
+      "sha256": "ae36c4d010e0b3ce784568f34e12adb6824b997f1a9634173843e4bd3172985d"
+    },
+    {
+      "path": "locales/fr.pak",
+      "sha256": "76e6326587d317805a05809128fdd40ab05acebd61e839933ace3c12fe18367d"
+    },
+    {
+      "path": "locales/en-US.pak",
+      "sha256": "de43db43fe0072543ab225f6d762cce3656a1639bf9e25f371fe0e80d9eabba7"
+    },
+    {
+      "path": "electron.exe",
+      "sha256": "31ad458e4d8d04164652574f4cbf9cf05e3e661975110e58585bbdcd1b035f32"
+    },
+    {
+      "path": "locales/uk.pak",
+      "sha256": "e9d26214e799ec895304952223dd3a5d13d3041e3984378c710fef5626d4d880"
+    },
+    {
+      "path": "locales/ja.pak",
+      "sha256": "49f5b026e85bf8c449caf1dd5f0b3c7b8390438ef641ffe9db1489e7b2886b59"
+    },
+    {
+      "path": "locales/lv.pak",
+      "sha256": "3ed091a6dbba7b8a5a4beff7191918f84ee0a7de23004d76f57826104094f02b"
+    },
+    {
+      "path": "ffmpeg.dll",
+      "sha256": "cd214d64bfe65edeee5c6ea292779724f700ae278f21c6d327c117af87202385"
+    }
+  ]
+}

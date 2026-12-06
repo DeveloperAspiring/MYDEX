@@ -1,0 +1,21 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),crypto=require('node:crypto');
+const {Engine}=require('../src/engine.cjs'),{LocalProxy}=require('../src/local-proxy.cjs'),{writeEngineConfig}=require('../src/settings.cjs');
+const executablePath=process.env.MYDEX_ENGINE_EXE;
+const {png,data}=require('./helpers/chat-image-fixture.cjs');const synthetic=data(png());
+function completed(engine){return new Promise((resolve,reject)=>{const on=e=>{if(e.method==='turn/completed'){clearTimeout(timer);engine.off('notification',on);resolve(e.params.turn);}},timer=setTimeout(()=>{engine.off('notification',on);reject(Error('Synthetic image native turn timed out'));},20000);engine.on('notification',on);});}
+function response(res,n){const item={type:'message',id:'msg_image_'+n,role:'assistant',status:'completed',content:[{type:'output_text',text:'Synthetic image fixture complete',annotations:[]}]};res.writeHead(200,{'content-type':'text/event-stream'});for(const [type,data]of [['response.created',{response:{id:'resp_image_'+n,status:'in_progress',output:[]}}],['response.output_item.added',{output_index:0,item}],['response.output_item.done',{output_index:0,item}],['response.completed',{response:{id:'resp_image_'+n,status:'completed',output:[item],usage:{input_tokens:1,output_tokens:1,total_tokens:2}}}]])res.write('event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n');res.end();}
+test('copied native image input reaches local Responses and survives cold resume', {skip:!executablePath,timeout:60000},async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'mydex-chat-image-native-')),cwd=path.join(root,'workspace'),home=path.join(root,'data','engine');fs.mkdirSync(cwd,{recursive:true});
+  const shapes=[],sockets=new Set();const server=http.createServer((req,res)=>{const chunks=[];req.on('data',b=>chunks.push(b));req.on('end',()=>{try{const body=JSON.parse(Buffer.concat(chunks)),images=(body.input??[]).flatMap(item=>(item.content??[]).filter(c=>c.type==='input_image'));shapes.push({model:body.model,imageCount:images.length,imageTypes:images.map(i=>i.type),dataUrls:images.every(i=>i.image_url===synthetic),hashes:images.map(i=>crypto.createHash('sha256').update(i.image_url).digest('hex'))});response(res,shapes.length);}catch{res.writeHead(500);res.end();}});});server.on('connection',s=>{sockets.add(s);s.on('close',()=>sockets.delete(s));});await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const proxy=new LocalProxy({baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',model:'mydex-image-fixture',timeoutMs:20000,reasoningSupport:'unverified',reasoningEffort:'default'});const baseUrl=await proxy.start();writeEngineConfig(home,{model:'mydex-image-fixture',workspace:cwd,timeoutMs:20000},baseUrl);
+  const options={executablePath,home,cwd,baseUrl,model:'mydex-image-fixture',timeoutMs:20000};let engine=new Engine(options);
+  t.after(async()=>{await engine.stop();await proxy.stop();for(const s of sockets)s.destroy();await new Promise(r=>server.close(r));fs.rmSync(root,{recursive:true,force:true});});
+  await engine.start();const {thread}=await engine.startThread();
+  let done=completed(engine);await engine.request('turn/start',{threadId:thread.id,input:[{type:'image',url:synthetic}]});assert.equal((await done).status,'completed');
+  assert.equal(shapes[0].imageCount,1);assert.equal(shapes[0].dataUrls,true);
+  done=completed(engine);await engine.sendTurn({threadId:thread.id,text:'',images:[synthetic]});assert.equal((await done).status,'completed');assert.equal(shapes[1].imageCount,2);assert.equal(shapes[1].dataUrls,true);
+  await engine.stop();engine=new Engine(options);await engine.start();await engine.resumeThread(thread.id);done=completed(engine);await engine.sendTurn({threadId:thread.id,text:'Synthetic resume context check'});assert.equal((await done).status,'completed');assert.equal(shapes[2].imageCount,2);assert.equal(shapes[2].dataUrls,true);
+  t.diagnostic(JSON.stringify({realCopiedNative:true,localProxy:true,mockInference:true,gpuInference:false,coldResumeImageRetained:true,shapes,engineSha256:crypto.createHash('sha256').update(fs.readFileSync(executablePath)).digest('hex')}));
+});

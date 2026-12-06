@@ -1,0 +1,17 @@
+{
+  "name": "mydex-local-desktop",
+  "version": "0.13.0",
+  "private": true,
+  "description": "Independent local API desktop client using public Codex CLI components",
+  "main": "src/desktop.cjs",
+  "scripts": {
+    "test": "node --test --test-concurrency=1",
+    "prepare:runtime": "node scripts/repo-build.cjs prepare",
+    "build": "node scripts/repo-build.cjs build",
+    "start": "node scripts/repo-build.cjs start",
+    "check:repo": "node scripts/check-repository.cjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

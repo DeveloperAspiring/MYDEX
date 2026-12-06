@@ -1,0 +1,61 @@
+# Generated builds, downloads and private application state
+/.build/
+/dist/
+/out/
+/outputs/
+/work/
+/workspace/
+/reports/
+/coverage/
+/data/
+node_modules/
+.codex/
+.env
+.env.*
+*.log
+*.tmp
+*.bak
+*.zip
+*.tar.gz
+*.7z
+
+# Runtime binaries and model weights are downloaded, never versioned
+*.exe
+*.dll
+*.node
+*.so
+*.dylib
+*.asar
+*.pak
+*.bin
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
+
+# Credentials, browser state and user conversations
+**/settings.json
+**/conversations.json
+**/approval-policy.json
+**/web-settings.json
+**/document-search-settings.json
+**/auth.json
+**/private-attachments/
+**/chromium/
+**/chromium-native/
+**/Cookies
+**/Login Data
+**/Local State
+**/Mydex.default-data-dir
+*.key
+*.pem
+*.pfx
+*.p12
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor-local preferences
+.idea/
+.vscode/

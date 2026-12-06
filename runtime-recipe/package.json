@@ -1,0 +1,1 @@
+{"name":"mydex-web-runtime","version":"0.5.0","private":true,"description":"Pinned local browser and HTML parsing runtime for Mydex","dependencies":{"cheerio":"1.2.0","playwright-core":"1.65.2","tough-cookie":"6.0.0"}}

@@ -1,0 +1,36 @@
+name: Windows tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      # Official actions tags were resolved to these commits when this workflow was prepared.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '26.13.0'
+      - name: Check committed source files
+        run: npm run check:repo
+      - name: Prepare pinned public runtime components
+        run: npm run prepare:runtime
+      - name: Build isolated portable runtime
+        run: npm run build
+      - name: Run source and native engine tests
+        shell: pwsh
+        run: |
+          $build = Get-Content .build/latest-build.json -Raw | ConvertFrom-Json
+          $env:MYDEX_ENGINE_EXE = Join-Path $build.directory 'resources/codex.exe'
+          $env:MYDEX_WEB_RUNTIME_DIR = Join-Path $build.directory 'resources/mydex-web'
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

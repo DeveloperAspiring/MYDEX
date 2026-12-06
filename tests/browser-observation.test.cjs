@@ -1,0 +1,74 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),http=require('node:http'),path=require('node:path');
+const {WebService,toolDefinitions,waitForBrowserTarget,boundBrowserObservation}=require('../src/web-tools.cjs');
+const {validateBrowserReadOptions,observeBrowserDocument}=require('../src/browser-observation.cjs');
+const runtimeModules=path.join(process.env.MYDEX_WEB_RUNTIME_DIR || path.resolve(__dirname,'../.build/inputs/web'),'node_modules');
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function fixture(t){
+  const requests=[],server=http.createServer((req,res)=>{const url=new URL(req.url,'http://127.0.0.1');requests.push(url.pathname);res.setHeader('content-type','text/html; charset=utf-8');const head='<meta charset="utf-8"><link rel="icon" href="data:,"><title>Local observation fixture</title>';
+    if(url.pathname==='/error'){res.statusCode=404;res.end(head+'<main><h1>Fixture HTTP error</h1><p>This destination is unavailable.</p></main>');return;}
+    if(url.pathname==='/episode'){res.end(head+'<h1>Episode '+url.searchParams.get('n')+'</h1><p>OBSERVED_DESTINATION</p>');return;}
+    if(url.pathname==='/many'){res.end(head+'<nav>'+Array.from({length:125},(_,i)=>'<a href="/header/'+i+'">Header '+i+'</a>').join('')+'</nav><main id="catalog">'+Array.from({length:45},(_,i)=>'<a href="/episode?n='+i+'">'+(i===3?'눈꽃 3화':'Episode '+i)+'</a>').join('')+'<button id="delayed" onclick="window.clickCount=(window.clickCount||0)+1;this.textContent=\'CLICKED_ONCE\'">Transient target</button><a id="bad-destination" href="/error">Unavailable destination</a></main>');return;}
+    if(url.pathname==='/deep'){res.end(head+'<main>'+Array.from({length:16},()=>'<div>').join('')+'<section><a id="duplicate" href="/same">First deep</a><a id="duplicate" href="/same">Second deep</a></section>'+Array.from({length:16},()=>'</div>').join('')+'</main>');return;}
+    if(url.pathname==='/budget'){res.end(head+'<div>'+Array.from({length:20100},()=>'<span>x</span>').join('')+'</div><main id="after-budget"><a id="late-deep-link" href="/episode?n=3">Beyond DOM budget</a></main>');return;}
+    if(url.pathname==='/secrets'){res.setHeader('set-cookie','session=DUMMY_COOKIE_SECRET; SameSite=Lax');res.end(head+'<main><p>DUMMY_COOKIE_SECRET</p><a id="DUMMY_COOKIE_SECRET" href="/same">Credential id</a><a id="safe-link" href="/episode?n=DUMMY_COOKIE_SECRET">Safe selector</a><input type="password" value="PASSWORD_SHOULD_NOT_APPEAR"></main>');return;}
+    res.end(head+'<main><button id="one">One</button><button class="duplicate">Duplicate A</button><button class="duplicate">Duplicate B</button><button id="disabled" disabled>Disabled</button><button id="hidden" style="display:none">Hidden</button><input id="upload" type="file"><p>Normal article discussing 404 without being an error page.</p></main>');
+  });await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;
+  const s=new WebService({enabled:true,browserEnabled:true,runtimeModules,allowLocalOrigins:[origin],timeoutMs:12000,maxChars:16000});t.after(async()=>{await s.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});return {s,origin,requests};
+}
+test('browser_read schema advertises bounded literal filters and preserves legacy empty arguments',()=>{
+  assert.deepEqual(validateBrowserReadOptions(),{query:'',scope:'body',offset:0,limit:30,linksOnly:false});for(const native of [false,true]){const tool=toolDefinitions({enabled:true,browserEnabled:true,...(native?{nativeBrowserBridge:{}}:{})}).find(value=>value.name==='browser_read');for(const key of ['query','scope','offset','limit','linksOnly'])assert(Object.hasOwn(tool.inputSchema.properties,key));assert.equal(Object.hasOwn(tool.inputSchema.properties,'tabId'),native);assert.equal(tool.inputSchema.additionalProperties,false);assert.match(tool.description,/Never guess/);}
+  for(const invalid of [{query:'x'.repeat(201)},{query:null},{scope:''},{scope:'.x'.repeat(257)},{scope:'xpath=//a'},{scope:'main >> a'},{offset:-1},{offset:10001},{offset:1.5},{limit:0},{limit:101},{linksOnly:'true'},{evaluate:'private JS'}])assert.throws(()=>validateBrowserReadOptions(invalid),error=>error.code==='WEB_INVALID_ARGS');
+});
+test('filtering is before pagination so body links after125 header controls remain discoverable',async t=>{
+  const {s,origin}=await fixture(t),initial=await s.call('browser_open',{url:origin+'/many'});assert.equal(initial.controls.length,30);assert.equal(initial.controlsPage.total,172);assert.equal(initial.controlsPage.hasMore,true);assert.equal(initial.controlsPage.nextOffset,30);assert.equal(initial.controlsTruncated,true);
+  const query=await s.call('browser_read',{query:'눈꽃',linksOnly:true});assert.equal(query.controls.length,1);assert.equal(query.controls[0].text,'눈꽃 3화');assert.equal(query.controls[0].href,origin+'/episode?n=3');assert.equal(query.controlsPage.total,1);assert.equal(query.controlsPage.nextOffset,null);
+  const href=await s.call('browser_read',{query:'/episode?n=3',linksOnly:true});assert(href.controls.some(control=>control.text==='눈꽃 3화'));assert.equal(href.controlsPage.total,11);
+  const scoped=await s.call('browser_read',{scope:'#catalog',linksOnly:true,offset:30,limit:20});assert.equal(scoped.controlsPage.total,46);assert.equal(scoped.controls.length,16);assert.equal(scoped.controlsPage.hasMore,false);assert.equal(scoped.controlsPage.nextOffset,null);assert.equal(scoped.controlsTruncated,true);assert.equal(scoped.controls[0].index,30);
+  const end=await s.call('browser_read',{scope:'#catalog',linksOnly:true,offset:46});assert.equal(end.controls.length,0);assert.equal(end.controlsPage.total,46);assert.equal(end.controlsPage.hasMore,false);
+  const zero=await s.call('browser_read',{query:'No such literal [text]'});assert.equal(zero.controlsPage.total,0);assert.equal(zero.controls.length,0);assert.equal(zero.controlsTruncated,false);assert.equal(zero.controlsPage.nextOffset,null);
+});
+test('scope selectors are unique actual CSS; invalid, absent and ambiguous scopes have typed errors',async t=>{
+  const {s,origin}=await fixture(t);await s.call('browser_open',{url:origin+'/'});for(const [scope,code]of [['a:::','BROWSER_SCOPE_INVALID'],['#missing','BROWSER_SCOPE_NOT_FOUND'],['button','BROWSER_SCOPE_AMBIGUOUS']])await assert.rejects(s.call('browser_read',{scope}),error=>error.code===code&&error.details.suggestedAction==='browser_read');
+});
+test('deep duplicate-id controls have verified unique selectors instead of ambiguous truncated paths',async t=>{
+  const {s,origin}=await fixture(t);const result=await s.call('browser_open',{url:origin+'/deep'});assert.equal(result.controls.length,2);assert.equal(result.selectorOmissions,0);for(const control of result.controls){assert.notEqual(control.selector,'#duplicate');assert(control.selector.length<=512);assert.equal(await s.page.locator('css='+control.selector).count(),1);assert.equal(await s.page.locator('css='+control.selector).innerText(),control.text);}
+});
+test('finite DOM scanning is disclosed and a smaller unique scope reaches controls past the budget',async t=>{
+  const {s,origin}=await fixture(t);const result=await s.call('browser_open',{url:origin+'/budget'});assert.equal(result.scanTruncated,true);assert.equal(result.controlsPage.totalExact,false);assert.equal(result.controlsTruncated,true);const scoped=await s.call('browser_read',{scope:'#after-budget'});assert.equal(scoped.controls.length,1);assert.equal(scoped.controls[0].selector,'#late-deep-link');assert.equal(scoped.controlsPage.totalExact,true);
+});
+test('selectors with redacted credentials are omitted honestly and password/cookie values stay private',async t=>{
+  const {s,origin}=await fixture(t);const result=await s.call('browser_open',{url:origin+'/secrets'});assert(!JSON.stringify(result).includes('DUMMY_COOKIE_SECRET'));assert(!JSON.stringify(result).includes('PASSWORD_SHOULD_NOT_APPEAR'));assert(result.selectorOmissions>=1);assert(result.controlsPage.omitted>=1);assert.equal(result.controlsPage.returned,result.controls.length);assert(result.controls.some(control=>control.selector==='#safe-link'));
+});
+test('JSON budget retains truthful UTF8/paging metadata and does not skip controls removed by the cap',()=>{
+  const value={title:'한글🙂',text:'가🙂'.repeat(16000),textTruncated:false,controlsTruncated:false,truncated:false,controls:Array.from({length:100},(_,index)=>({index,selector:'#link-'+index,text:'회차🙂',href:'https://example.com/'+('a'.repeat(1950))+index})),controlsPage:{offset:0,limit:100,total:100,returned:100,hasMore:false,nextOffset:null,query:'',scope:'body',linksOnly:true,totalExact:true,examined:100,omitted:0}};
+  const result=boundBrowserObservation(value);assert(Buffer.byteLength(JSON.stringify(result))<=60000);assert.equal(result.controlsPage.returned,result.controls.length);assert.equal(result.controlsPage.nextOffset,result.controls.at(-1).index+1);assert.equal(result.controlsPage.hasMore,true);assert.equal(result.controlsTruncated,true);assert.equal(result.truncated,true);assert(!/[\uD800-\uDBFF]$/.test(result.text));assert.deepEqual(JSON.parse(JSON.stringify(result)),result);
+});
+test('a previously observed target can reappear after rerender, be scrolled and clicked only once',async t=>{
+  const {s,origin}=await fixture(t),initial=await s.call('browser_open',{url:origin+'/many'}),fresh=await s.call('browser_read',{query:'Transient target'});assert.equal(fresh.controls.length,1);const selector=fresh.controls[0].selector;
+  await s.page.evaluate(()=>{const element=document.querySelector('#delayed'),parent=element.parentElement;element.remove();setTimeout(()=>parent.append(element),350);});const result=await s.call('browser_click',{selector});assert.match(result.text,/CLICKED_ONCE/);assert.equal(await s.page.evaluate(()=>window.clickCount),1);assert.equal(result.pageHealth.isError,false);assert.equal(result.actionPerformed,true);
+});
+test('click preparation distinguishes invalid, missing, ambiguous, disabled and hidden targets with safe details',async t=>{
+  const {s,origin}=await fixture(t);await s.call('browser_open',{url:origin+'/'});for(const [selector,code]of [['a:::','BROWSER_SELECTOR_INVALID'],['#absent','BROWSER_TARGET_NOT_FOUND'],['.duplicate','BROWSER_TARGET_AMBIGUOUS'],['#disabled','BROWSER_TARGET_DISABLED'],['#hidden','BROWSER_TARGET_NOT_VISIBLE']])await assert.rejects(waitForBrowserTarget(s.page.locator('css='+selector),{timeoutMs:100}),error=>error.code===code&&error.details.suggestedAction==='browser_read'&&typeof error.details.retryable==='boolean');
+  await assert.rejects(s.call('browser_click',{selector:'#upload'}),error=>error.code==='BROWSER_UPLOAD_PATH');
+});
+test('click wait handles cancellation and a hung observation without executing any action',async()=>{
+  const controller=new AbortController();let observed=0;const target={count:async()=>{observed++;return 0;},evaluate:async()=>{throw Error('must not execute')}};const pending=waitForBrowserTarget(target,{signal:controller.signal});setTimeout(()=>controller.abort(Error('Synthetic cancelled wait')),20);await assert.rejects(pending,/Synthetic cancelled/);assert(observed<=2);
+  const before=Date.now();await assert.rejects(waitForBrowserTarget({count:()=>new Promise(()=>{}),evaluate:()=>new Promise(()=>{})},{timeoutMs:40}),error=>error.code==='BROWSER_TARGET_NOT_FOUND');assert(Date.now()-before<300);
+});
+test('an observation timeout preserves the last proven disabled/hidden reason instead of inventing absence',async()=>{
+  for(const [state,code]of [[{found:true,disabled:true,visible:true},'BROWSER_TARGET_DISABLED'],[{found:true,disabled:false,visible:false},'BROWSER_TARGET_NOT_VISIBLE']]){let n=0;const target={count:async()=>1,evaluate:()=>++n===1?Promise.resolve(state):new Promise(resolve=>setTimeout(()=>resolve(state),300))};await assert.rejects(waitForBrowserTarget(target,{timeoutMs:110}),error=>error.code===code&&error.details.matches===1);}
+});
+test('inherited disabled and ancestor opacity are treated as unavailable targets consistently',async t=>{
+  const {s,origin}=await fixture(t);await s.call('browser_open',{url:origin+'/'});await s.page.evaluate(()=>{const group=document.createElement('fieldset');group.disabled=true;group.innerHTML='<button id="inherited">Inherited disabled</button>';document.body.append(group);const hidden=document.createElement('div');hidden.style.opacity='0';hidden.innerHTML='<button id="transparent">Transparent ancestor</button>';document.body.append(hidden);});
+  const state=await s.call('browser_read',{query:'Inherited disabled'});assert.equal(state.controls[0].disabled,true);await assert.rejects(waitForBrowserTarget(s.page.locator('#inherited'),{timeoutMs:100}),error=>error.code==='BROWSER_TARGET_DISABLED');await assert.rejects(waitForBrowserTarget(s.page.locator('#transparent'),{timeoutMs:100}),error=>error.code==='BROWSER_TARGET_NOT_VISIBLE');
+});
+test('headless action uncertainty never retries a potentially executed click',async t=>{
+  const {s,origin}=await fixture(t);await s.call('browser_open',{url:origin+'/'});const original=s.page.locator.bind(s.page);let clicks=0;s.page.locator=selector=>{const locator=original(selector);if(selector==='css=#one')return {count:()=>locator.count(),evaluate:fn=>locator.evaluate(fn),getAttribute:name=>locator.getAttribute(name),click:async()=>{clicks++;throw Error('PRIVATE_CONTEXT_FAILURE');}};return locator;};
+  await assert.rejects(s.call('browser_click',{selector:'#one'}),error=>error.code==='BROWSER_ACTION_UNCERTAIN'&&error.details.retryable===false&&!error.message.includes('PRIVATE_CONTEXT_FAILURE'));assert.equal(clicks,1);
+});
+test('HTTP error destinations are not click/open success, remain readable, and old status is not reused for a new URL',async t=>{
+  const {s,origin}=await fixture(t);await assert.rejects(s.call('browser_open',{url:origin+'/error'}),error=>error.code==='BROWSER_PAGE_HTTP_ERROR'&&error.details.httpStatus===404);const read=await s.call('browser_read',{});assert.equal(read.pageHealth.state,'http-error');assert.equal(read.pageHealth.taskVerified,false);
+  await s.call('browser_open',{url:origin+'/many'});const fresh=await s.call('browser_read',{query:'Unavailable destination'});await assert.rejects(s.call('browser_click',{selector:fresh.controls[0].selector}),error=>error.code==='BROWSER_PAGE_HTTP_ERROR');await s.call('browser_open',{url:origin+'/'});const okay=await s.call('browser_read',{});assert.equal(okay.pageHealth.state,'ok');assert.equal(okay.pageHealth.isError,false);
+  await s.page.evaluate(()=>history.pushState({},'','/new-virtual-url'));const unknown=await s.call('browser_read',{});assert.equal(unknown.pageHealth.httpStatus,null);assert.equal(unknown.pageHealth.state,'unknown');
+});

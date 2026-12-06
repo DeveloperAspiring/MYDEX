@@ -1,0 +1,25 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),{spawn}=require('node:child_process'),readline=require('node:readline');
+const {png}=require('./helpers/visual-png.cjs');
+const {BrowserPanelBridge,forwardBrowserCall}=require('../src/browser-panel-bridge.cjs');
+const {browserMcpContent,validateBrowserResult,inspectPng}=require('../src/browser-visual-result.cjs');
+const image=()=>({screenshot:{mimeType:'image/png',data:png().toString('base64'),width:256,height:128,scaleX:1,scaleY:1},observation:{id:'obs-'+('a'.repeat(32)),viewport:{width:256,height:128},coordinateSpace:'viewport-css-pixels'}});
+test('visual bridge transfers a real PNG beyond the text budget without changing pixels or ordinary limits',async t=>{
+ const original=image(),bridge=new BrowserPanelBridge({call:async name=>name==='browser_screenshot'?original:{text:'x'.repeat(60001)}});await bridge.start();t.after(()=>bridge.close());assert(original.screenshot.data.length>96000);const result=await forwardBrowserCall(bridge.descriptor(),'browser_screenshot',{});assert.deepEqual(result,original);await assert.rejects(forwardBrowserCall(bridge.descriptor(),'browser_read',{}),e=>e.code==='WEB_TOO_LARGE');
+});
+test('visual result rejects disguised oversized malformed or dimension-mismatched images',()=>{
+ for(const change of [{mimeType:'image/svg+xml'},{data:Buffer.from('<svg></svg>').toString('base64')},{width:1},{data:'A'.repeat(3*1024*1024)},{data:image().screenshot.data+'\n'}])assert.throws(()=>inspectPng({...image().screenshot,...change}),e=>e.code==='WEB_TOO_LARGE');
+ const truncated=image();truncated.screenshot.data=png().subarray(0,-12).toString('base64');assert.throws(()=>validateBrowserResult('browser_screenshot',truncated));assert.throws(()=>validateBrowserResult('browser_read',image()));const metadata=image();metadata.text='x'.repeat(60001);assert.throws(()=>validateBrowserResult('browser_screenshot',metadata));
+});
+test('MCP encodes a screenshot as image content and bounded text metadata, never base64 text',()=>{
+ const original=image(),content=browserMcpContent('browser_screenshot',original);assert.equal(content.length,2);assert.equal(content[1].type,'image');assert.equal(content[1].data,original.screenshot.data);const metadata=JSON.parse(content[0].text);assert.equal(metadata.screenshot.data,undefined);assert.equal(metadata.screenshot.width,256);assert(!content[0].text.includes(original.screenshot.data.slice(0,100)));assert.deepEqual(browserMcpContent('browser_read',{text:'owned'}),[{type:'text',text:'{"text":"owned"}'}]);
+});
+test('non-browser fetch keeps its existing multilingual character budget',()=>{
+ const result={text:'가'.repeat(24000),title:'owned',sourceURL:'https://example.invalid/'};assert.deepEqual(JSON.parse(browserMcpContent('web_fetch',result)[0].text),result);assert.throws(()=>browserMcpContent('browser_read',result),e=>e.code==='WEB_TOO_LARGE');
+});
+test('real stdio MCP and authenticated native bridge preserve binary image content end to end',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'mydex-visual-mcp-')),bridge=new BrowserPanelBridge({call:async()=>image()});await bridge.start();const file=path.join(root,'config.json');fs.writeFileSync(file,JSON.stringify({enabled:true,browserEnabled:true,nativeBrowserBridge:bridge.descriptor()}));const child=spawn(process.execPath,[path.resolve(__dirname,'../src/web-mcp.cjs'),'--config',file],{stdio:['pipe','pipe','pipe'],windowsHide:true}),pending=new Map();let next=0;
+ const lines=readline.createInterface({input:child.stdout});lines.on('line',line=>{const row=JSON.parse(line);const operation=pending.get(row.id);if(operation){pending.delete(row.id);clearTimeout(operation.timer);operation.resolve(row);}});const request=(method,params)=>new Promise((resolve,reject)=>{const id=++next,timer=setTimeout(()=>{pending.delete(id);reject(Error('Owned MCP response timed out'));},5000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');});
+ t.after(async()=>{for(const operation of pending.values())clearTimeout(operation.timer);child.stdin.end();await new Promise(r=>{if(child.exitCode!==null)return r();const timer=setTimeout(()=>{child.kill();r();},2000);child.once('exit',()=>{clearTimeout(timer);r();});});await bridge.close();lines.close();const resolved=path.resolve(root);assert(resolved.startsWith(path.resolve(os.tmpdir())+path.sep)&&path.basename(resolved).startsWith('mydex-visual-mcp-'));fs.rmSync(resolved,{recursive:true,force:true});});
+ const init=await request('initialize',{protocolVersion:'2024-11-05'});assert.match(init.result.instructions,/observationId/);const result=await request('tools/call',{name:'browser_screenshot',arguments:{}});assert(!result.result.isError);assert.equal(result.result.content[1].type,'image');assert.equal(result.result.content[1].data,image().screenshot.data);assert.equal(JSON.parse(result.result.content[0].text).screenshot.data,undefined);
+});

@@ -1,0 +1,19 @@
+{
+  "name": "Node.js",
+  "version": "26.13.0",
+  "license": "MIT and bundled third-party notices",
+  "url": "https://nodejs.org/dist/v26.13.0/win-x64/node.exe",
+  "sha256": "14319838b3f355e0398c13569a90270bce4fc68f25189f58c59b03dadae0e6d5",
+  "checksumsUrl": "https://nodejs.org/dist/v26.13.0/SHASUMS256.txt",
+  "licenseFile": "resources/mydex-web/LICENSE.node.txt",
+  "supplementalLicenses": [
+    {
+      "name": "boolbase",
+      "version": "1.0.0",
+      "license": "ISC",
+      "path": "licenses/npm-boolbase-LICENSE.txt",
+      "url": "https://raw.githubusercontent.com/fb55/boolbase/master/LICENSE",
+      "sha256": "cdf4d87ae0a6c160227263bf4e39a0a10e30e89ae7256e0f7ac7bde0836552c6"
+    }
+  ]
+}

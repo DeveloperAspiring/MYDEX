@@ -1,0 +1,99 @@
+{
+  "format": "mydex-public-native-v1",
+  "platform": "win32-x64",
+  "engineVersion": "0.171.0-alpha.13.2",
+  "originalInstalledFilesIncluded": false,
+  "assets": [
+    {
+      "path": "resources/codex-code-mode-host.exe",
+      "sha256": "045c74eafe42c2a2ad50c45eac9be74f880cece410088031699a89dea2420279",
+      "size": 80691504,
+      "component": "OpenAI Codex CLI",
+      "version": "0.171.0-alpha.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.171.0-alpha.13.2/codex-code-mode-host-x86_64-pc-windows-msvc.exe",
+      "upstreamDigest": "sha256:045c74eafe42c2a2ad50c45eac9be74f880cece410088031699a89dea2420279",
+      "licenseFiles": [
+        "licenses/codex-LICENSE.txt",
+        "licenses/codex-NOTICE.txt",
+        "licenses/codex-Ratatui-LICENSE.txt"
+      ]
+    },
+    {
+      "path": "resources/codex-command-runner.exe",
+      "sha256": "80fe20b26a2bcefc766d6c8d0f2402475e880f6ee873c5cedc0de640e1c09c0e",
+      "size": 8864048,
+      "component": "OpenAI Codex CLI",
+      "version": "0.171.0-alpha.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.171.0-alpha.13.2/codex-command-runner-x86_64-pc-windows-msvc.exe",
+      "upstreamDigest": "sha256:80fe20b26a2bcefc766d6c8d0f2402475e880f6ee873c5cedc0de640e1c09c0e",
+      "licenseFiles": [
+        "licenses/codex-LICENSE.txt",
+        "licenses/codex-NOTICE.txt",
+        "licenses/codex-Ratatui-LICENSE.txt"
+      ]
+    },
+    {
+      "path": "resources/codex-windows-sandbox-service.exe",
+      "sha256": "4dd7fee0b884ddfe6edbbd69105a877bb69a55470eae4e18ab94f825c17db51e",
+      "size": 62988592,
+      "component": "OpenAI Codex CLI",
+      "version": "0.171.0-alpha.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.171.0-alpha.13.2/codex-windows-sandbox-service-x86_64-pc-windows-msvc.exe",
+      "upstreamDigest": "sha256:4dd7fee0b884ddfe6edbbd69105a877bb69a55470eae4e18ab94f825c17db51e",
+      "licenseFiles": [
+        "licenses/codex-LICENSE.txt",
+        "licenses/codex-NOTICE.txt",
+        "licenses/codex-Ratatui-LICENSE.txt"
+      ]
+    },
+    {
+      "path": "resources/codex-windows-sandbox-setup.exe",
+      "sha256": "74dbef6a8da18c14c8f80f60f91ea4c17f5ed2e6212487cca4060f6d66074c2b",
+      "size": 19796784,
+      "component": "OpenAI Codex CLI",
+      "version": "0.171.0-alpha.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.171.0-alpha.13.2/codex-windows-sandbox-setup-x86_64-pc-windows-msvc.exe",
+      "upstreamDigest": "sha256:74dbef6a8da18c14c8f80f60f91ea4c17f5ed2e6212487cca4060f6d66074c2b",
+      "licenseFiles": [
+        "licenses/codex-LICENSE.txt",
+        "licenses/codex-NOTICE.txt",
+        "licenses/codex-Ratatui-LICENSE.txt"
+      ]
+    },
+    {
+      "path": "resources/codex.exe",
+      "sha256": "3b0b6d91b32a43b6e708a200445a7dff190b0116009ca29c3bca3623a1bbb69e",
+      "size": 408218928,
+      "component": "OpenAI Codex CLI",
+      "version": "0.171.0-alpha.13.2",
+      "license": "Apache-2.0",
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.171.0-alpha.13.2/codex-x86_64-pc-windows-msvc.exe",
+      "upstreamDigest": "sha256:3b0b6d91b32a43b6e708a200445a7dff190b0116009ca29c3bca3623a1bbb69e",
+      "licenseFiles": [
+        "licenses/codex-LICENSE.txt",
+        "licenses/codex-NOTICE.txt",
+        "licenses/codex-Ratatui-LICENSE.txt"
+      ]
+    },
+    {
+      "path": "resources/rg.exe",
+      "sha256": "14231169855ec5205cf5a1b6f1db358ff4aed4247c86b69ce8aae647c77f6680",
+      "size": 4218880,
+      "component": "ripgrep",
+      "version": "15.2.0",
+      "license": "MIT OR Unlicense",
+      "url": "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-pc-windows-msvc.zip",
+      "archiveDigest": "sha256:71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5",
+      "licenseFiles": [
+        "licenses/ripgrep-LICENSE-MIT",
+        "licenses/ripgrep-UNLICENSE",
+        "licenses/ripgrep-COPYING",
+        "licenses/ripgrep-PCRE2-LICENCE.md"
+      ]
+    }
+  ]
+}
