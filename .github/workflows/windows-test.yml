@@ -32,5 +32,15 @@ jobs:
           $build = Get-Content .build/latest-build.json -Raw | ConvertFrom-Json
           $env:MYDEX_ENGINE_EXE = Join-Path $build.directory 'resources/codex.exe'
           $env:MYDEX_WEB_RUNTIME_DIR = Join-Path $build.directory 'resources/mydex-web'
+          $fixture = Join-Path $env:RUNNER_TEMP ('mydex-test-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          $fixture = node -e "process.stdout.write(require('node:fs').realpathSync.native(process.argv[1]))" $fixture
+          if ($LASTEXITCODE -ne 0 -or -not $fixture) { throw 'Could not resolve the test fixture directory.' }
+          $env:TEMP = $fixture
+          $env:TMP = $fixture
+          $gitRoot = Split-Path (Split-Path (Get-Command git).Source -Parent) -Parent
+          $openssl = @((Join-Path $gitRoot 'usr/bin/openssl.exe'), (Join-Path $gitRoot 'mingw64/bin/openssl.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $openssl) { throw 'Git for Windows OpenSSL was not found.' }
+          $env:MYDEX_WEB_QA_OPENSSL_EXE = $openssl
           npm test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
