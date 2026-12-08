@@ -23,6 +23,16 @@ test('web configuration requires explicit consent, bounded settings and exact lo
   assert.equal(toolDefinitions({ enabled: true, browserEnabled: false }).length, 2);
   assert.equal(toolDefinitions(config()).length, 9);
   assert.ok(toolDefinitions(config()).every(t => t.inputSchema.additionalProperties === false));
+  assert.deepEqual(validateConfig(config({devOrigins:['http://localhost:4317'],realtimeOrigins:['ws://localhost:4317']})).devOrigins,['http://localhost:4317']);
+  for(const extra of [{devOrigins:['http://example.com:4317']},{devOrigins:['http://localhost/path:4317']},{devOrigins:['http://localhost']},{realtimeOrigins:['ws://localhost']},{realtimeOrigins:['ws://localhost:4317/path']},{popupOrigins:['https://*.example.com']}])assert.throws(()=>validateConfig(config(extra)));
+  assert.deepEqual(validateConfig(config({realtimeOrigins:['wss://realtime.example.com']})).realtimeOrigins,['wss://realtime.example.com']);
+});
+test('dev origins are native-browser-only and realtime grants require the configured matching top origin',async t=>{
+  const service=new WebService(config({devOrigins:['http://localhost:4317'],realtimeOrigins:['ws://localhost:4317','wss://realtime.example.com']}));t.after(()=>service.close());
+  await assert.rejects(service.checkedUrl('http://localhost:4317/',undefined),e=>e.code==='WEB_BLOCKED_URL');
+  await service.checkedUrl('http://localhost:4317/',undefined,undefined,true);
+  await service.checkedRealtimeUrl('ws://localhost:4317/socket','http://localhost:4317');
+  await assert.rejects(service.checkedRealtimeUrl('ws://localhost:4317/socket','http://elsewhere.example'),e=>e.code==='WEB_BLOCKED_URL');
 });
 test('private destination and credential URLs fail before a target receives a request', async t => {
   let received = 0; const origin = await fixture(t, (_req, res) => { received++; res.end('private'); });
@@ -85,4 +95,15 @@ test('unexpected arguments and disabled tools do not execute', async t => {
   await assert.rejects(service.call('web_fetch', { url: 'https://example.com', evaluate: 'arbitrary' }), e => e.code === 'WEB_INVALID_ARGS');
   await assert.rejects(service.call('browser_open', { url: 'https://example.com' }), e => e.code === 'WEB_INVALID_ARGS');
   await assert.rejects(service.call('web_search', { queries: [] }), e => e.code === 'WEB_INVALID_ARGS');
+});
+
+test('explicit default development ports survive settings normalization and runtime validation', async t => {
+  const input = {devOrigins:['http://127.0.0.1:80'], realtimeOrigins:['ws://127.0.0.1:80']};
+  const stored = require('../src/web-integration.cjs').validateWeb(input);
+  const service = new WebService(config(stored));
+  t.after(() => service.close());
+  assert.deepEqual(service.config.devOrigins, input.devOrigins);
+  assert.deepEqual(service.config.realtimeOrigins, input.realtimeOrigins);
+  await service.checkedRealtimeUrl('ws://127.0.0.1/socket', 'http://127.0.0.1');
+  await assert.rejects(service.checkedUrl('http://127.0.0.1:81/', undefined, undefined, true), {code:'WEB_BLOCKED_URL'});
 });

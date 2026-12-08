@@ -7,15 +7,25 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { NATIVE_METHODS, validateNativeRequest, selectedMcpServers, validateElicitationContent, localSkills } = require('./native-features.cjs');
 const { inspectDataImage, LIMITS:IMAGE_LIMITS } = require('./local-image-input.cjs');
+const { prepareResume, validateNativeDatabases, ensureNativeDirectory } = require('./native-history.cjs');
 
 const PROVIDER_ID = 'mydex_local';
-const REQUEST_METHODS = new Set(['initialize', 'thread/start', 'thread/resume', 'thread/read', 'thread/list', 'thread/unsubscribe', 'turn/start', 'turn/interrupt', 'model/list']);
+const REQUEST_METHODS = new Set(['initialize', 'thread/start', 'thread/resume', 'thread/read', 'thread/list', 'thread/unsubscribe', 'turn/start', 'turn/steer', 'turn/interrupt', 'model/list']);
 const APPROVAL_METHODS = new Map([
   ['item/commandExecution/requestApproval', 'command'],
   ['item/fileChange/requestApproval', 'file'],
   ['execCommandApproval', 'legacy'],
   ['applyPatchApproval', 'legacy'],
 ]);
+
+function normalizeCollaborationMode(value,model) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !['plan','default'].includes(value.mode) || Object.keys(value).some(key=>!['mode','settings'].includes(key))) throw new Error('Choose Plan or implementation mode.');
+  const settings=value.settings??{};
+  if(!settings||typeof settings!=='object'||Array.isArray(settings)||Object.keys(settings).some(key=>!['model','reasoning_effort','developer_instructions'].includes(key)))throw new Error('Collaboration mode settings are invalid.');
+  if(settings.model!==undefined&&(typeof settings.model!=='string'||settings.model!==model))throw new Error('Collaboration mode must keep the selected local model.');
+  if(settings.reasoning_effort!==undefined&&settings.reasoning_effort!==null||settings.developer_instructions!==undefined&&settings.developer_instructions!==null)throw new Error('Collaboration mode cannot override local reasoning or instructions.');
+  return {mode:value.mode,settings:{model,reasoning_effort:null,developer_instructions:null}};
+}
 
 function localUrl(value) {
   const url = new URL(value);
@@ -58,6 +68,9 @@ class Engine extends EventEmitter {
     if (typeof options.model !== 'string' || !options.model.trim()) throw new Error('Choose a local model before starting the engine.');
     this.options = { ...options, baseUrl: localUrl(options.baseUrl), model: options.model.trim() };
     this.options.contextWindow = options.contextWindow ?? 16384;
+    this.dynamicToolHandler=typeof options.dynamicToolHandler==='function'?options.dynamicToolHandler:null;
+    this.roleTransportEnabled=options.roleTransportEnabled===true;
+    this.disableNativeAgents=options.disableNativeAgents===true;
     if (!Number.isInteger(this.options.contextWindow) || this.options.contextWindow < 1024 || this.options.contextWindow > 262144) throw new Error('Invalid local context window.');
     this.localMcpServers = selectedMcpServers(options.localMcpServers ?? [], options.cwd);
     this.timeoutMs = Number.isFinite(options.timeoutMs) ? Math.max(100, options.timeoutMs) : 30000;
@@ -90,9 +103,10 @@ class Engine extends EventEmitter {
   async _start() {
     if (this.state === 'stopping') await this._stopPromise;
     const { executablePath, home, cwd, apiKeyEnv, extraEnv } = this.options;
-    fs.mkdirSync(home, { recursive: true });
-    fs.mkdirSync(path.join(home, 'profile', 'AppData', 'Roaming'), { recursive: true });
-    fs.mkdirSync(path.join(home, 'profile', 'AppData', 'Local'), { recursive: true });
+    ensureNativeDirectory(home);
+    validateNativeDatabases(home);
+    ensureNativeDirectory(path.join(home, 'profile', 'AppData', 'Roaming'));
+    ensureNativeDirectory(path.join(home, 'profile', 'AppData', 'Local'));
     if (!fs.statSync(cwd).isDirectory()) throw new Error('Workspace directory does not exist.');
     this.state = 'starting';
     this.liveTurns.clear();this.finishedTurns.clear();
@@ -100,7 +114,7 @@ class Engine extends EventEmitter {
     this.stderrBuffer = '';
     this.decoder = new StringDecoder('utf8');
     const spawnFactory = this.options.spawnFactory || spawn;
-    const child = spawnFactory(executablePath, ['app-server', '--stdio', '--strict-config'], {
+    const child = spawnFactory(executablePath, ['app-server', '--stdio', '--strict-config', ...(this.options.processConfig ?? []).flatMap(value=>['-c',value])], {
       cwd, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
       env: childEnvironment({ home, apiKeyEnv, extraEnv }),
     });
@@ -160,6 +174,11 @@ class Engine extends EventEmitter {
     if (!message || typeof message !== 'object' || Array.isArray(message)) return;
     if (typeof message.method === 'string') {
       if (message.id !== undefined && message.id !== null) {
+        if(message.method==='mcpServer/elicitation/request'&&message.params?.serverName===require('./role-transport.cjs').ROLE_SERVER_ID){
+          const bridge=require('./role-transport.cjs');
+          let request;try{if(!this.roleTransportEnabled||!this.dynamicToolHandler)throw Error('Role transport is unavailable.');request=bridge.roleRequestFromElicitation(message.params);if(this.liveTurns.get(request.threadId)?.turnId!==request.turnId)throw Error('Role request is not bound to a live parent turn.');}catch{try{this._write({id:message.id,result:{action:'decline'}});}catch{}return;}
+          Promise.resolve().then(()=>this.dynamicToolHandler(request)).then(value=>{try{this._write({id:message.id,result:bridge.roleElicitationResult(value)});}catch{}},()=>{try{this._write({id:message.id,result:{action:'decline'}});}catch{}});return;
+        }
         if (message.method === 'mcpServer/elicitation/request' && (message.params?.mode !== 'form' || !this.localMcpServers.some(server => server.id === message.params?.serverName))) {
           this._write({ id: message.id, result: { action: 'decline' } });
           return;
@@ -167,17 +186,21 @@ class Engine extends EventEmitter {
         this.approvals.set(String(message.id), { id: message.id, method: message.method, params: message.params || {} });
         this.emit('serverRequest', { id: message.id, method: message.method, params: message.params || {} });
       } else {
-        const p=message.params??{},turnId=p.turn?.id;
+        const p=message.params??{},turnId=p.turn?.id,rootTurnId=p.turn?.rootTurnId;
         if(message.method==='serverRequest/resolved')this.approvals.delete(String(p.requestId));
-        const turnKey=typeof p.threadId==='string'&&typeof turnId==='string'?p.threadId+':'+turnId:null;
+        const turnIds=new Set([turnId,rootTurnId].filter(value=>typeof value==='string'&&value)),turnKeys=[...turnIds].map(value=>p.threadId+':'+value);
         if(message.method==='turn/completed'){
-          if(turnKey){this.finishedTurns.add(turnKey);if(this.finishedTurns.size>2048)this.finishedTurns.delete(this.finishedTurns.values().next().value);}
+          for(const key of turnKeys){this.finishedTurns.add(key);if(this.finishedTurns.size>2048)this.finishedTurns.delete(this.finishedTurns.values().next().value);}
           const current=this.liveTurns.get(p.threadId);
-          for(const [key,request] of this.approvals)if(request.params?.threadId===p.threadId&&(!current||current.turnId===turnId)&&(request.params.turnId===undefined||request.params.turnId===turnId))this.approvals.delete(key);
+          const currentIds=new Set([current?.turnId,current?.rootTurnId].filter(value=>typeof value==='string'));
+          for(const [key,request] of this.approvals)if(request.params?.threadId===p.threadId&&(!current||[...currentIds].some(value=>turnIds.has(value)))&&(request.params.turnId===undefined||turnIds.has(request.params.turnId)||currentIds.has(request.params.turnId)))this.approvals.delete(key);
         }
         if(this.state!=='stopping'&&typeof p.threadId==='string'&&typeof turnId==='string'){
-          if(message.method==='turn/started'&&!this.finishedTurns.has(turnKey))this.liveTurns.set(p.threadId,{threadId:p.threadId,turnId});
-          else if(message.method==='turn/completed'&&this.liveTurns.get(p.threadId)?.turnId===turnId)this.liveTurns.delete(p.threadId);
+          if(message.method==='turn/started'&&!turnKeys.some(key=>this.finishedTurns.has(key)))this.liveTurns.set(p.threadId,{threadId:p.threadId,turnId,rootTurnId:typeof rootTurnId==='string'?rootTurnId:turnId});
+          else if(message.method==='turn/completed'){
+            const current=this.liveTurns.get(p.threadId),currentIds=new Set([current?.turnId,current?.rootTurnId].filter(value=>typeof value==='string'));
+            if(current&&[...currentIds].some(value=>turnIds.has(value)))this.liveTurns.delete(p.threadId);
+          }
         }
         this.emit('notification', { method: message.method, params: message.params || {} });
       }
@@ -205,7 +228,8 @@ class Engine extends EventEmitter {
     if (this.state !== 'ready' && !(this.state === 'starting' && method === 'initialize')) return Promise.reject(new Error('Local engine is not ready.'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const persistentTerminal = method === 'command/exec' && params.tty === true && params.disableTimeout === true;
+      const timer = persistentTerminal ? null : setTimeout(() => {
         this.pending.delete(String(id));
         reject(new Error(`Local engine ${method} timed out. The request was not retried.`));
       }, method === 'command/exec' && Number.isInteger(options.timeoutMs) ? Math.min(65000, Math.max(this.timeoutMs, options.timeoutMs)) : method==='thread/read'&&Number.isInteger(options.timeoutMs)?Math.max(100,Math.min(5000,options.timeoutMs)):this.timeoutMs);
@@ -223,7 +247,7 @@ class Engine extends EventEmitter {
       cwd, model, modelProvider: PROVIDER_ID,
       sandbox: 'workspace-write', approvalPolicy: 'on-request', approvalsReviewer: 'user',
       developerInstructions: 'Local-only Mydex. For file patch edits, call the bundled native patch helper through exec_command (retains the native sandbox and approval flow): node '+JSON.stringify(path.join(path.dirname(this.options.executablePath),'mydex-apply-patch.cjs'))+' --base64 <base64 UTF-8 *** Begin Patch ... *** End Patch>. Patch helper reads stdin too, but native Windows argv limit requires each patch <=12000 UTF-8 bytes; split larger patches. Use the selected project cwd. Do not run a cloud provider or change provider/model; spawned agents inherit the current local model.',
-      config: { model_provider: PROVIDER_ID, model_providers: { [PROVIDER_ID]: provider }, review_model:model, model_context_window:this.options.contextWindow, model_auto_compact_token_limit:Math.floor(this.options.contextWindow*0.75), web_search: 'disabled', skills:{include_instructions:false}, agents:{enabled:true,max_concurrent_threads_per_session:1}, features:{default_mode_request_user_input:true,code_mode:true,apps:false,plugins:false,memories:false} },
+      config: { model_provider: PROVIDER_ID, model_providers: { [PROVIDER_ID]: provider }, review_model:model, model_context_window:this.options.contextWindow, model_auto_compact_token_limit:Math.floor(this.options.contextWindow*0.75), web_search: 'disabled', skills:{include_instructions:false}, agents:{enabled:!this.disableNativeAgents,max_concurrent_threads_per_session:1}, features:{default_mode_request_user_input:true,code_mode:true,apps:false,plugins:false,memories:false} },
     };
   }
 
@@ -231,12 +255,13 @@ class Engine extends EventEmitter {
     return this.request('thread/start', { ...this.threadOptions(), allowProviderModelFallback: false, ephemeral: false, historyMode: 'paginated' });
   }
 
-  resumeThread(threadId) {
-    if (typeof threadId !== 'string' || !threadId) return Promise.reject(new Error('Choose a saved local thread to resume.'));
-    return this.request('thread/resume', { ...this.threadOptions(), threadId, excludeTurns: true });
+  async resumeThread(threadId) {
+    if (this.state !== 'ready') throw Error('Local engine is not ready.');
+    const rollout = prepareResume(this.options.home, this.options.cwd, threadId);
+    return this.request('thread/resume', { ...this.threadOptions(), threadId, path: rollout, excludeTurns: true });
   }
 
-  async sendTurn({ threadId, text, skillPaths = [], images = [] }) {
+  async sendTurn({ threadId, text, skillPaths = [], images = [], collaborationMode, expectedTurnId, clientUserMessageId }) {
     if (typeof threadId !== 'string' || !threadId || typeof text !== 'string' || text.length>1000000) return Promise.reject(new Error('Choose a thread and enter a message.'));
     if(!Array.isArray(images)||images.length>4)throw new Error('Choose at most four bounded local images.');
     let imageBytes=0;for(const image of images){imageBytes+=inspectDataImage(image).bytes;if(imageBytes>IMAGE_LIMITS.totalImageBytes)throw new Error('Local images exceed 8 MiB.');}
@@ -249,17 +274,30 @@ class Engine extends EventEmitter {
     } catch (error) { return Promise.reject(error); }
     const dataSkills = path.join(path.dirname(this.options.home), 'skills');
     if (selected.some(skill => { const relative = path.relative(dataSkills, skill.path); return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); })) await this.request('skills/extraRoots/set', { extraRoots: [dataSkills] });
-    return this.request('turn/start', { threadId, input: [...(text.trim()?[{ type: 'text', text, text_elements: [] }]:[]), ...images.map(url=>({type:'image',url})), ...selected] });
+    const input=[...(text.trim()?[{ type: 'text', text, text_elements: [] }]:[]), ...images.map(url=>({type:'image',url})), ...selected];
+    const mode=collaborationMode===undefined?undefined:normalizeCollaborationMode(collaborationMode,this.options.model);
+    if(expectedTurnId!==undefined){
+      if(typeof expectedTurnId!=='string'||!expectedTurnId||expectedTurnId.length>200||/[\u0000-\u001f]/.test(expectedTurnId))throw new Error('Choose the active turn to steer.');
+      if(clientUserMessageId!==undefined&&(typeof clientUserMessageId!=='string'||!clientUserMessageId||clientUserMessageId.length>200||/[\u0000-\u001f]/.test(clientUserMessageId)))throw new Error('The message identifier is invalid.');
+      const params={threadId,input,expectedTurnId,...(clientUserMessageId?{clientUserMessageId}:{}),...(mode?{collaborationMode:mode}:{})};
+      return this.request('turn/steer',params);
+    }
+    return this.request('turn/start', { threadId, input, ...(mode?{collaborationMode:mode}:{}) });
   }
 
-  interrupt({ threadId, turnId }) {
+  steerTurn({threadId,text,expectedTurnId,skillPaths=[],images=[],collaborationMode,clientUserMessageId}={}){
+    return this.sendTurn({threadId,text,expectedTurnId,skillPaths,images,collaborationMode,clientUserMessageId});
+  }
+
+  interrupt(value={}) {
+    const {threadId}=value,turnId=value.nativeTurnId??value.turnId;
     if (!threadId || !turnId) return Promise.reject(new Error('No active turn to interrupt.'));
     return this.request('turn/interrupt', { threadId, turnId });
   }
 
   async interruptAll(rootActive) {
     const targets=new Map();
-    for(const value of [...this.liveTurns.values(),rootActive])if(value&&typeof value.threadId==='string'&&value.threadId&&typeof value.turnId==='string'&&value.turnId)targets.set(value.threadId+':'+value.turnId,{threadId:value.threadId,turnId:value.turnId});
+    for(const value of [...this.liveTurns.values(),rootActive])if(value&&typeof value.threadId==='string'&&value.threadId&&typeof (value.nativeTurnId??value.turnId)==='string'&&(value.nativeTurnId??value.turnId))targets.set(value.threadId+':'+(value.nativeTurnId??value.turnId),{threadId:value.threadId,turnId:value.nativeTurnId??value.turnId});
     const turns=[...targets.values()],results=await Promise.allSettled(turns.map(value=>this.interrupt(value)));
     return {interrupted:turns.filter((_,i)=>results[i].status==='fulfilled'),failed:turns.flatMap((value,i)=>results[i].status==='rejected'?[{...value,message:this.redact(results[i].reason?.message??results[i].reason)}]:[])};
   }

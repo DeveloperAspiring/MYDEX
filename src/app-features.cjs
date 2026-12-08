@@ -1,7 +1,7 @@
 'use strict';
 const path=require('node:path'),fs=require('node:fs');
 const {WorkflowStore,WorkflowScheduler}=require('./local-workflows.cjs');
-const equalPath=(a,b)=>path.resolve(a).toLowerCase()===path.resolve(b).toLowerCase();
+const equalPath=(a,b)=>!!a&&!!b&&path.resolve(a).toLowerCase()===path.resolve(b).toLowerCase();
 const TOOL_INFO=[
   ['exec','코드 실행','격리된 V8에서 JavaScript로 로컬 도구를 조합합니다.'],['wait','코드 실행 대기','실행 중인 코드 셀의 후속 결과를 받습니다.'],
   ['exec_command','명령 실행','파일 읽기·검색·빌드·테스트·Git 등 로컬 명령을 승인·샌드박스 정책에 따라 실행합니다.'],['write_stdin','프로세스 입력','실행 중인 명령에 입력을 보내고 결과를 확인합니다.'],
@@ -16,7 +16,14 @@ class AppFeatures{
     this.c=controller;this.saveExport=saveExport;this.runs=new Map();this.dispatches=new Set();this.workflowAbort=new AbortController();
     this.workflows=new WorkflowStore(controller.dataRoot);
     this.uiBusy=false;
-    this.scheduler=new WorkflowScheduler({store:this.workflows,isBusy:()=>this.busy()||this.uiBusy,isProjectActive:workspace=>!this.c.conversations.isWorkspaceDeleted(workspace)&&equalPath(workspace,this.c.settings(true).workspace),run:id=>this.runWorkflow(id),onError:error=>this.error(error)});
+    const foreground=()=>this.c.sessions?.current?.features??this;
+    this.scheduler=new WorkflowScheduler({
+      store:this.workflows,
+      isBusy:w=>w?.targetThreadId&&this.c.sessions?false:foreground().busy()||foreground().uiBusy,
+      isProjectActive:workspace=>!this.c.conversations.isWorkspaceDeleted(workspace)&&equalPath(workspace,foreground().c.settings(true).workspace),
+      run:id=>foreground().runWorkflow(id),
+      onError:error=>foreground().error(error)
+    });
   }
   busy(){return !!(this.c.activeTurn||this.c.turnPending||this.c.threadPending||this.c.attachmentsPending||this.c.engine?.liveTurns?.size||this.c.starting||this.c.stopping||this.terminalPending||this.startingWorkflow);}
   guard(){if(this.busy())throw Error('진행 중인 작업을 끝내거나 중단한 뒤 변경하세요.');if(this.c.historyFailure)throw this.c.historyFailure;}
@@ -32,10 +39,13 @@ class AppFeatures{
     const {LOCAL_CAPABILITIES}=require('./native-features.cjs');
     const native=LOCAL_CAPABILITIES??{};
     const settings=this.c.settings(true),configured=(settings.localMcpServers||[]).filter(s=>s.enabled&&equalPath(s.workspace,settings.workspace));
-    const tools=TOOL_INFO.map(([name,label,description])=>({name,label,description,available:true,source:'native',observed:this.c.offeredTools.some(t=>t.name===name)}));
-    tools.push({name:'native_patch_helper',label:'파일 패치',description:'기존 명령 도구의 승인·샌드박스 안에서 native 패치를 실행합니다. 패치당 12KB 제한.',available:true,source:'helper'});
+    const hasWorkspace=this.c.workspaceBound!==false&&!!settings.workspace&&settings.workspaceAvailable!==false;
+    const folderReason=hasWorkspace?'':'프로젝트 폴더를 선택하거나 다시 연결하세요.';
+    const tools=TOOL_INFO.map(([name,label,description])=>({name,label,description,available:hasWorkspace,reason:folderReason,source:'native',observed:this.c.offeredTools.some(t=>t.name===name)}));
+    tools.push({name:'native_patch_helper',label:'파일 패치',description:'기존 명령 도구의 승인·샌드박스 안에서 native 패치를 실행합니다. 패치당 12KB 제한.',available:hasWorkspace,reason:folderReason,source:'helper'});
     tools.push({name:'local_mcp',label:'로컬 MCP 도구·리소스',description:'이 프로젝트에 등록·활성화한 stdio 서버가 제공하는 도구입니다.',available:configured.length>0,reason:configured.length?'':'로컬 stdio 서버가 아직 등록되지 않았습니다.',source:'mcp'});
-    let web;try{web=this.c.web.status(settings.workspace);}catch{web={enabled:false,runtimeAvailable:false,browserEnabled:false};}
+    let web={enabled:false,runtimeAvailable:false,browserEnabled:false};
+    if(hasWorkspace){try{web=this.c.web.status(settings.workspace);}catch{}}
     const docsMode=web.provider==='docs';
     const webLabels={web_search:'웹 검색',web_fetch:'웹 본문 읽기',browser_open:'Chromium 페이지 열기',browser_read:'브라우저 페이지 읽기',browser_click:'페이지 요소 클릭',browser_fill:'페이지 입력',browser_close:'브라우저 닫기',browser_upload:'프로젝트 파일 업로드 선택',browser_session_clear:'앱 전용 로그인 세션 비우기',browser_tabs:'브라우저 탭 목록·전환·닫기'};
     const visualLabels={browser_screenshot:['화면 이미지 관찰','현재 페이지의 PNG 화면과 CSS 좌표 배율·일회용 관찰 ID를 반환합니다. 이미지 지원 로컬 모델이 필요합니다.'],browser_snapshot:['페이지 구조 관찰','현재 탭의 프레임·접근성 구조와 일회용 관찰 ID를 반환합니다.'],browser_click_at:['화면 좌표 클릭','최신 관찰 ID와 CSS 좌표로 페이지 안을 클릭합니다.'],browser_scroll:['페이지 스크롤','최신 관찰의 위치에서 휠 스크롤합니다. 스크롤 뒤에는 다시 관찰해야 합니다.'],browser_hover:['페이지 호버','최신 관찰의 CSS 좌표로 포인터를 이동합니다.'],browser_drag:['페이지 드래그','페이지 안에서 포인터를 눌러 이동합니다. 사이트별 HTML5 끌어놓기 결과는 별도 확인합니다.'],browser_press_key:['페이지 키보드','Enter·Tab·방향키 등 페이지 안의 키를 입력합니다. 시스템·브라우저 단축키는 제한됩니다.'],browser_type_text:['페이지 문자 입력','포커스가 확인된 편집 영역에 한글 등 최대 2048자를 입력합니다.']};
@@ -55,7 +65,7 @@ class AppFeatures{
   async registered(threadId){this.c.conversations.chat(threadId);if(!this.c.threads.has(threadId))await this.c.loadConversation(threadId);return this.native();}
   async runWorkflow(id){
     if(this.workflowAbort.signal.aborted)throw Error('앱을 종료하는 동안 작업을 시작할 수 없습니다.');
-    if(this.uiDirty)throw Error('미저장 파일과 입력 중인 요청을 먼저 정리하세요.');
+    if(this.uiDirty&&!this.workflows.get(id).targetThreadId)throw Error('미저장 파일과 입력 중인 요청을 먼저 정리하세요.');
     const task=this.dispatchWorkflow(id);this.dispatches.add(task);try{return await task;}finally{this.dispatches.delete(task);}
   }
   async workflowStep(action){
@@ -66,7 +76,9 @@ class AppFeatures{
     finally{signal.removeEventListener('abort',onAbort);}
   }
   async dispatchWorkflow(id){
-    this.guard();const w=this.workflows.get(id);if(!fs.statSync(w.workspace,{throwIfNoEntry:false})?.isDirectory())throw Error('저장된 작업의 프로젝트 폴더가 없습니다.');
+    const w=this.workflows.get(id);
+    if(w.targetThreadId && this.c.sessions) return this.c.sessions.existingChatRun(w);
+    this.guard();if(!fs.statSync(w.workspace,{throwIfNoEntry:false})?.isDirectory())throw Error('저장된 작업의 프로젝트 폴더가 없습니다.');
     if(this.c.conversations.deletedWorkflow(id)||this.c.conversations.isWorkspaceDeleted(w.workspace))throw Error('삭제한 프로젝트의 작업은 실행할 수 없습니다. 남은 정리를 완료한 뒤 새 작업을 만드세요.');
     this.startingWorkflow=true;this.c.threadPending=true;
     let threadId;
@@ -151,15 +163,43 @@ class AppFeatures{
       }
       case 'chat:compact':case 'chat:review':{
         this.guard();this.c.threadPending=true;
-        try{const service=await this.registered(p.threadId);return method==='chat:compact'?{ok:true,...await service.compactThread(p.threadId)}:await service.reviewThread({threadId:p.threadId,target:p.target??{type:'uncommittedChanges'}});}
+        try{const service=await this.registered(p.threadId);if(method==='chat:compact')return {ok:true,...await service.compactThread(p.threadId)};
+          const chat=this.c.conversations.chat(p.threadId),project=this.c.conversations.project(chat.projectId),workspace=this.c.settings().workspace;
+          if(!this.c.threads.has(p.threadId)||!equalPath(project.path,workspace)||!equalPath(service.workspace,workspace))throw Error('현재 프로젝트에 등록된 대화를 선택하세요.');
+          if(this.c.activeTurn||this.c.turnPending||this.c.engine?.liveTurns?.size||this.c.historyFailure)throw Error('진행 중인 작업이나 대화 오류를 먼저 확인하세요.');
+          const target=this.reviewTarget(p.target);
+          if(target.type==='commit')target.sha=this.verifyReviewCommit(workspace,target.sha);
+          this.c.reviewStarted(p.threadId,target);
+          try{const result=await service.reviewThread({threadId:p.threadId,target});if(!result?.reviewThreadId||result.reviewThreadId!==p.threadId)throw Error('리뷰가 선택한 대화에 연결되지 않았습니다.');this.c.reviewAccepted(p.threadId,target,result);return result;}
+          catch(error){this.c.reviewFailed(p.threadId,error);throw error;}
+        }
         finally{this.c.threadPending=false;}
       }
       case 'workflows:list':return this.workflows.list();
-      case 'workflows:save':this.guard();{const result=this.workflows.save(p,this.c.settings().workspace);this.changed();return result;}
+      case 'workflows:save':this.guard();{if(p.targetThreadId){const owner=this.c.permissionOwner(p.targetThreadId);if(!equalPath(owner.workspace,this.c.settings().workspace))throw Error('이 프로젝트의 대화를 선택하세요.');}const result=this.workflows.save(p,this.c.settings().workspace);this.changed();return result;}
       case 'workflows:remove':this.guard();{const result=this.workflows.remove(p.id);this.changed();return result;}
       case 'workflows:run':return this.runWorkflow(p.id);
       default:throw Error('지원하지 않는 로컬 앱 작업입니다.');
     }
+  }
+  reviewTarget(value){
+    if(value===undefined)return {type:'uncommittedChanges'};
+    if(!value||typeof value!=='object'||Array.isArray(value))throw Error('검토 범위를 확인하세요.');
+    const fields={uncommittedChanges:[],baseBranch:['branch'],commit:['sha'],custom:['instructions']},keys=Object.keys(value);
+    if(!Object.hasOwn(fields,value.type)||keys.some(key=>key!=='type'&&!fields[value.type].includes(key))||fields[value.type].some(key=>!Object.hasOwn(value,key)))throw Error('검토 범위 필드가 올바르지 않습니다.');
+    const target={type:value.type};
+    if(value.type==='baseBranch'){if(typeof value.branch!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(value.branch))throw Error('기준 브랜치를 확인하세요.');target.branch=value.branch;}
+    if(value.type==='commit'){if(typeof value.sha!=='string'||!/^[a-f0-9]{7,64}$/i.test(value.sha))throw Error('7~64자리 16진수 커밋 SHA를 입력하세요.');target.sha=value.sha;}
+    if(value.type==='custom'){if(typeof value.instructions!=='string'||!value.instructions.trim()||value.instructions.length>20000)throw Error('검토 지시를 입력하세요. (최대 20,000자)');target.instructions=value.instructions;}
+    return target;
+  }
+  verifyReviewCommit(workspace,sha){
+    const {WorkspaceServices}=require('./workspace-services.cjs');
+    const service=new WorkspaceServices({workspace,protectedPaths:[this.c.dataRoot]});
+    const result=service.runGit(['rev-parse','--verify','--end-of-options',`${sha}^{commit}`],{allowFailure:true});
+    const full=result?.stdout.trim();
+    if(result?.status!==0||!/^([a-f0-9]{40}|[a-f0-9]{64})$/i.test(full??''))throw Error('검토할 커밋이 현재 프로젝트 Git 기록에 없거나 SHA가 모호합니다. Git 로그에서 커밋을 다시 선택하세요.');
+    return full.toLowerCase();
   }
 }
 module.exports={AppFeatures,TOOL_INFO};

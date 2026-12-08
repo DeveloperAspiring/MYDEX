@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const { WorkspaceServices } = require('./workspace-services.cjs');
 
-const NATIVE_METHODS = new Set(['command/exec', 'command/exec/terminate', 'thread/fork', 'thread/revert', 'thread/compact/start', 'review/start', 'skills/list', 'skills/extraRoots/set', 'mcpServerStatus/list']);
+const NATIVE_METHODS = new Set(['command/exec', 'command/exec/terminate', 'command/exec/write', 'command/exec/resize', 'thread/fork', 'thread/revert', 'thread/compact/start', 'review/start', 'skills/list', 'skills/extraRoots/set', 'mcpServerStatus/list']);
 const OUTPUT_CAP = 256 * 1024;
 const LOCAL_CAPABILITIES = Object.freeze({ terminal: true, fork: true, revertBranch: true, revertBranchRequiresHistoryMode: 'paginated', compact: true, review: true, skills: true, localMcp: true, rollback: false, skillsReadRpc: false, contextWindowConfigurable: true, source: 'copied-engine-target-protocol', localModelRequired: Object.freeze(['compact', 'review']), terminalTimeoutMs: 15000, terminalMaxTimeoutMs: 60000, outputBytesCap: OUTPUT_CAP });
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
@@ -100,6 +100,8 @@ function selectedMcpServers(servers, workspace) {
 function validateNativeRequest(method, params, options) {
   const p = params ?? {};
   if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('Invalid native feature request.');
+  const {validatePtyRequest,ownedId}=require('./interactive-terminal.cjs');
+  if (ownedId(p.processId) || ['command/exec/write','command/exec/resize'].includes(method)) return validatePtyRequest(method,p,options);
   if (method === 'command/exec') {
     const allowed = new Set(['command', 'cwd', 'processId', 'sandboxPolicy', 'timeoutMs', 'outputBytesCap', 'streamStdoutStderr']);
     if (Object.keys(p).some(key => !allowed.has(key)) || !Array.isArray(p.command) || !p.command.length || p.command.length > 16 || p.command.some(arg => typeof arg !== 'string' || arg.includes('\0')) || Buffer.byteLength(JSON.stringify(p.command)) > 32000) throw new Error('Terminal commands require a bounded argv vector.');

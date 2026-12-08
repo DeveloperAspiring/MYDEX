@@ -6,7 +6,12 @@ const {assertBrowserDestination}=require('./browser-diagnostics.cjs');
 const {boundBrowserObservation}=require('./browser-observation.cjs');
 const {NativeBrowserNetwork,NativeNetworkObservation}=require('./browser-native-network.cjs');
 const {BrowserVisualActions,BrowserFrameGuards,VISUAL_ACTIONS}=require('./browser-visual-actions.cjs');
-const NATIVE_CAPABILITY_SOURCE="(()=>{const deny=()=>{throw new Error('This browser capability is disabled in Mydex.');};for(const n of ['SharedWorker','WebSocket','WebTransport','RTCPeerConnection','webkitRTCPeerConnection'])try{Object.defineProperty(globalThis,n,{value:deny,writable:false,configurable:false});}catch{}try{if(globalThis.ServiceWorkerContainer)Object.defineProperty(ServiceWorkerContainer.prototype,'register',{value:()=>Promise.reject(Error('Service workers are disabled in Mydex.')),writable:false,configurable:false});}catch{}})();";
+const {BrowserActionDiagnostics}=require('./browser-action-diagnostics.cjs');
+function nativeCapabilitySource(allowRealtime) {
+  const blocked = ['SharedWorker','WebTransport','RTCPeerConnection','webkitRTCPeerConnection'];
+  if (!allowRealtime) blocked.push('WebSocket');
+  return `(()=>{const deny=()=>{throw new Error('This browser capability is disabled in Mydex.');};for(const n of ${JSON.stringify(blocked)})try{Object.defineProperty(globalThis,n,{value:deny,writable:false,configurable:false});}catch{}try{if(globalThis.ServiceWorkerContainer)Object.defineProperty(ServiceWorkerContainer.prototype,'register',{value:()=>Promise.reject(Error('Service workers are disabled in Mydex.')),writable:false,configurable:false});}catch{}})();`;
+}
 const MAX_REQUEST=16*1024*1024+128*1024;
 const fail=(message,code='BROWSER_PANEL')=>Object.assign(Error(message),{code});
 function bounded(promise,ms=5000){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(fail('Browser operation timed out.','BROWSER_PANEL_TIMEOUT')),ms);})]).finally(()=>clearTimeout(timer));}
@@ -44,7 +49,7 @@ async function loadObservedDocument(contents,url,timeoutMs,signal,getState){
 function selector(value){if(typeof value!=='string'||!value||value.length>512||/[\u0000-\u001f]/.test(value)||/^(?:xpath|text|role|id|data-testid)=|>>|:has-text\(|:text\(/i.test(value))throw fail('Use one CSS selector from fresh browser state.','WEB_INVALID_ARGS');return value;}
 function navigationState(contents){const history=contents?.navigationHistory;return {canGoBack:!!(history?.canGoBack?.()??contents?.canGoBack?.()),canGoForward:!!(history?.canGoForward?.()??contents?.canGoForward?.())};}
 class BrowserPage{
-  constructor({window,WebContentsView,session,onState=()=>{},project}){this.project=project;this.window=window;this.View=WebContentsView;this.sessionApi=session;this.onState=onState;this.tail=Promise.resolve();this.visible=false;this.bounds={x:0,y:0,width:0,height:0};this.origins=project?.origins??new Map();this.bridge=project?null:new BrowserPanelBridge({call:(...args)=>this.tool(...args)});this.closed=false;this.visual=new BrowserVisualActions(this);}
+  constructor({window,WebContentsView,session,onState=()=>{},project}){this.project=project;this.window=window;this.View=WebContentsView;this.sessionApi=session;this.onState=onState;this.tail=Promise.resolve();this.visible=false;this.bounds={x:0,y:0,width:0,height:0};this.origins=project?.origins??new Map();this.bridge=project?null:new BrowserPanelBridge({call:(...args)=>this.tool(...args)});this.closed=false;this.visual=new BrowserVisualActions(this);this.diagnostics=new BrowserActionDiagnostics({redact:value=>this.policy?.redactValue(value)??value});}
   async start(){await this.bridge.start();return this.bridge.descriptor();}
   configure(config){
     if(this.closed)throw fail('Browser panel is closed.');
@@ -89,6 +94,13 @@ class BrowserPage{
     }
     if(this.closed||policy.lifecycle.signal.aborted||this.project?.closed)throw fail('Browser project changed.','BROWSER_PROJECT_CHANGED');
     const view=new this.View({webPreferences:{partition,session,nodeIntegration:false,nodeIntegrationInSubFrames:false,contextIsolation:true,sandbox:true,webSecurity:true,allowRunningInsecureContent:false,javascript:true}});this.view=view;this.session=session;this.project?.register(this,view);this.window.contentView.addChildView(view);this.applyLayout();const wc=view.webContents;
+    wc.on('console-message',(event,level,message,_line,sourceId)=>{
+      if(this.view!==view)return;
+      const detail=event?.level!==undefined?event:level&&typeof level==='object'?level:null;
+      const raw=detail?.level??level;
+      const kind=Number(raw)>=3?'error':Number(raw)===2||raw==='warn'?'warning':String(raw).toLowerCase();
+      this.diagnostics.consoleMessage(kind,detail?.message??message,detail?.sourceId??sourceId);
+    });
     this.networkObservation=new NativeNetworkObservation();
     wc.on('login',(event,_details,authInfo,callback)=>{const network=this.project?.network??this.nativeNetwork;if(network?.login(authInfo,(...credentials)=>{event.preventDefault();callback(...credentials);}))return;event.preventDefault();callback();});
     if(wc.session!==session){await this.closePage({save:false});throw fail('The browser partition is not isolated.','BROWSER_PANEL_UNSUPPORTED');}
@@ -98,7 +110,7 @@ class BrowserPage{
     if(this.project){context.storageState=async()=>{await this.project.captureOrigins();return {cookies:await context.cookies(),origins:[...origins.values()]};};this.project.context??=context;}
     policy.context=context;navigationBudget(policy);
     policy.page={url:()=>wc.getURL(),title:async()=>wc.getTitle(),isClosed:()=>wc.isDestroyed(),locator:css=>this.locator(css)};
-    wc.setWindowOpenHandler(()=>({action:'deny'}));wc.on('will-attach-webview',event=>event.preventDefault());wc.on('will-navigate',(event,url)=>{try{parseUrl(url);}catch{event.preventDefault();this.error='WEB_BLOCKED_URL';this.emit();}});
+    wc.setWindowOpenHandler(details=>{this.project?.panel?.openPopup?.(this,details);return {action:'deny'};});wc.on('will-attach-webview',event=>event.preventDefault());wc.on('will-navigate',(event,url)=>{try{parseUrl(url);}catch{event.preventDefault();this.error='WEB_BLOCKED_URL';this.emit();}});
     wc.on('before-input-event',(event,input)=>{if(input.type==='keyDown'&&(input.control||input.meta)&&String(input.key).toLowerCase()==='l'){event.preventDefault();try{this.onState({type:'browser-panel-focus-address'});}catch{}}});
     wc.on('will-redirect',(event,url)=>{try{parseUrl(url);}catch{event.preventDefault();}});
     for(const name of ['did-start-loading','did-stop-loading','did-navigate','did-navigate-in-page','page-title-updated'])wc.on(name,()=>{if(this.view===view){if(name==='did-navigate'&&this.error==='BROWSER_LOAD_FAILED'){this.error=null;this.loadFailure=null;}this.emit();if(name==='did-stop-loading')this.save().catch(()=>{});}});
@@ -110,15 +122,15 @@ class BrowserPage{
     if(this.project)await this.project.loadSession(policy,context);else{const saved=policy.loadSession();if(saved){for(const origin of saved.origins)origins.set(origin.origin,origin);await context.addCookies(saved.cookies);}}
     try{
       wc.debugger.attach('1.3');
-      this.frameGuards=new BrowserFrameGuards(this,wc,{capabilitySource:NATIVE_CAPABILITY_SOURCE,onFatal:error=>{if(this.view!==view||this.policy!==policy)return;this.error=error.code;policy.lifecycle.abort();wc.stop();this.closePage({save:false}).catch(()=>{});}});
-      wc.debugger.on('message',(_event,method,params,sessionId)=>{if(this.view!==view||this.policy!==policy)return;if(this.frameGuards?.handle(method,params,sessionId))return;if(!sessionId)this.networkObservation?.event(method,params,policy);});
+      this.frameGuards=new BrowserFrameGuards(this,wc,{capabilitySource:nativeCapabilitySource(policy.config.realtimeOrigins.length>0),onFatal:error=>{if(this.view!==view||this.policy!==policy)return;this.error=error.code;policy.lifecycle.abort();wc.stop();this.closePage({save:false}).catch(()=>{});}});
+      wc.debugger.on('message',(_event,method,params,sessionId)=>{if(this.view!==view||this.policy!==policy)return;if(this.frameGuards?.handle(method,params,sessionId))return;if(!sessionId){this.networkObservation?.event(method,params,policy);this.diagnostics.event(method,params);}});
       wc.debugger.on('detach',()=>{if(this.view===view){this.error='BROWSER_OBSERVATION_LOST';policy.lifecycle.abort();wc.stop();this.closePage({save:false}).catch(()=>{});}});
       await this.cdp(wc,'Network.enable');
       await this.cdp(wc,'Network.setBypassServiceWorker',{bypass:true});
-      await this.cdp(wc,'Network.setBlockedURLs',{urls:['ws://*','wss://*','file://*','ftp://*']});
+      await this.cdp(wc,'Network.setBlockedURLs',{urls:[...(policy.config.realtimeOrigins.length?[]:['ws://*','wss://*']),'file://*','ftp://*']});
       await this.cdp(wc,'Page.enable');
       await this.cdp(wc,'Page.setInterceptFileChooserDialog',{enabled:true});
-      await this.cdp(wc,'Page.addScriptToEvaluateOnNewDocument',{source:NATIVE_CAPABILITY_SOURCE});
+      await this.cdp(wc,'Page.addScriptToEvaluateOnNewDocument',{source:nativeCapabilitySource(policy.config.realtimeOrigins.length>0)});
       await this.frameGuards.start();
       const tree=await this.cdp(wc,'Page.getFrameTree');this.networkObservation.mainFrameId=tree?.frameTree?.frame?.id??null;
     }catch(error){await this.closePage({save:false});throw fail('Native browser policy initialization failed.',error.code||'BROWSER_PANEL_UNSUPPORTED');}
@@ -162,10 +174,11 @@ class BrowserPage{
       const active=AbortSignal.any([policy.lifecycle.signal,AbortSignal.timeout(policy.config.timeoutMs),...(options.signal?[options.signal]:[])]);active.throwIfAborted();policy.browserSignal=active;policy.browserUserSignal=options.signal??null;this.error=policy.lastBlocked?.code??null;
       const abort=()=>{if(this.retiring){this.view?.webContents.stop();policy.browserBudget?.close();}else this.closePage({save:false}).catch(()=>{});};active.addEventListener('abort',abort,{once:true});
       try{
+        if(['browser_open','browser_click','browser_fill','browser_upload','browser_click_at','browser_press_key','browser_type_text','browser_hover','browser_drag','browser_scroll'].includes(name))this.diagnostics.begin(name);
         if(name==='browser_close'){await this.closePage();return {closed:true};}
         if(name==='browser_session_clear'){await this.closePage({save:false});policy.sessionEpoch++;const file=policy.sessionPath();if(file&&fs.existsSync(file))fs.unlinkSync(file);policy.sensitiveValues.clear();this.origins.clear();return {cleared:true};}
-        if(name==='browser_open'){await policy.checkedUrl(args.url,undefined,active);await this.ensurePage();await this.captureOrigin();navigationBudget(policy,null,true);this.networkObservation?.reset();policy.lastDocumentResponse=null;this.error=null;this.loadFailure=null;this.visible=true;this.applyLayout();this.emit();try{await loadBrowserDocument(this.view.webContents,args.url,policy.config.timeoutMs,active,{getDocumentState:()=>this.documentState()});}catch(error){active.throwIfAborted();throw Object.assign(fail('The main browser document could not be loaded.','BROWSER_LOAD_FAILED'),{details:{...(this.loadFailure??{frame:'main'}),...(Number.isInteger(this.loadFailure?.code)?{networkErrorCode:this.loadFailure.code}:{})}});}}
-        else{if(!this.view)throw fail('Open a browser page first.','BROWSER_NOT_OPEN');await policy.checkedUrl(this.view.webContents.getURL(),undefined,active);}
+        if(name==='browser_open'){await policy.checkedUrl(args.url,undefined,active,true);await this.ensurePage();await this.captureOrigin();navigationBudget(policy,null,true);this.networkObservation?.reset();policy.lastDocumentResponse=null;this.error=null;this.loadFailure=null;this.visible=true;this.applyLayout();this.emit();this.requestedDevOrigin=new URL(args.url).origin;try{await loadBrowserDocument(this.view.webContents,args.url,policy.config.timeoutMs,active,{getDocumentState:()=>this.documentState()});}catch(error){active.throwIfAborted();throw Object.assign(fail('The main browser document could not be loaded.','BROWSER_LOAD_FAILED'),{details:{...(this.loadFailure??{frame:'main'}),...(Number.isInteger(this.loadFailure?.code)?{networkErrorCode:this.loadFailure.code}:{})}});}finally{this.requestedDevOrigin=null;}}
+        else{if(!this.view)throw fail('Open a browser page first.','BROWSER_NOT_OPEN');await policy.checkedUrl(this.view.webContents.getURL(),undefined,active,true);}
         if(VISUAL_ACTIONS.has(name)){await this.frameGuards?.waitReady();const visualResult=await this.visual.perform(name,args,active);if(name==='browser_screenshot'||name==='browser_snapshot'){this.emit();return {...visualResult,...(this.frameGuards?{frameProtection:this.frameGuards.snapshot()}:{})};}this.lastVisualAction=visualResult;}
         if(['browser_fill','browser_click','browser_upload'].includes(name)){
           this.visual?.invalidate();
@@ -181,7 +194,7 @@ class BrowserPage{
           await new Promise(resolve=>setTimeout(resolve,150));
         }
         await waitForBrowserContent(policy.page,active,Math.min(4000,policy.config.timeoutMs/3));
-        active.throwIfAborted();let result=policy.redactValue(await policy.browserState(name==='browser_read'?args:{}));if(name==='browser_upload')result.attachedFiles=this.lastUpload;if(name==='browser_click')result.actionPerformed=true;if(VISUAL_ACTIONS.has(name))Object.assign(result,this.lastVisualAction);delete result.resourceBudget;if(this.loadFailure)result.loadFailure=this.loadFailure;result.nativeNetwork=this.networkObservation?.snapshot();result=boundBrowserObservation(result);if(name==='browser_open'||name==='browser_click')assertBrowserDestination(result);await this.save();this.emit();return result;
+        active.throwIfAborted();let result=policy.redactValue(await policy.browserState(name==='browser_read'?args:{},{allowDevOrigin:true}));if(name==='browser_upload')result.attachedFiles=this.lastUpload;if(name==='browser_click')result.actionPerformed=true;if(VISUAL_ACTIONS.has(name))Object.assign(result,this.lastVisualAction);delete result.resourceBudget;if(this.loadFailure)result.loadFailure=this.loadFailure;result.nativeNetwork=this.networkObservation?.snapshot();if(name==='browser_read')result.actionDiagnostics=this.diagnostics.snapshot();result=boundBrowserObservation(result);if(name==='browser_open'||name==='browser_click')assertBrowserDestination(result);await this.save();this.emit();return result;
       }catch(error){this.error=String(error.code||'BROWSER_PANEL').slice(0,80);this.emit();throw error;}
       finally{active.removeEventListener('abort',abort);policy.browserSignal=null;policy.browserUserSignal=null;if(active.aborted&&!this.retiring)await this.closePage({save:false});}
     });

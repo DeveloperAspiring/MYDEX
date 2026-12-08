@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Mydex 탭 공유",
+  "version": "1.0.0",
+  "description": "선택한 탭을 로컬 Mydex 프로젝트와 공유합니다.",
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "이 탭을 Mydex에 연결"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

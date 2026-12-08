@@ -23,6 +23,8 @@ async function boot({settings={},override}={}){
   const window={mydex:bridge,innerWidth:1200,addEventListener(name,fn){if(name==='beforeunload')unload.push(fn);}},document={documentElement:new Element('html'),body:new Element('body'),getElementById:get,createElement(tag){const node=new Element(tag);created.push(node);return node;},createTextNode(value){const node=new Element('#text');node.textContent=value;return node;},addEventListener(){}};
   const context=vm.createContext({window,document,URL,console,Map,Set,Promise,Date:timer.Date,setTimeout:timer.setTimeout,clearTimeout:timer.clearTimeout,Event:class{constructor(type){this.type=type;}},navigator:{clipboard:{writeText:async()=>{}}},localStorage:{getItem(){return null;},setItem(){}}});
   for(const name of ['markdown.js','app.js','workbench.js'])vm.runInContext(fs.readFileSync(path.join(ui,name),'utf8'),context,{filename:name});await settle();
+  const initialProject=window.MydexLocal.context().projects[0];
+  if(initialProject)await window.MydexLocal.selectProject(initialProject.path);
   return {get,calls,timer,event:receive,window,close(){for(const fn of unload)fn();},async send(prompt='Synthetic test request'){get('prompt').value=prompt;get('chat-form').fire('submit');await settle();},text:()=>get('messages').textContent};
 }
 const notify=(h,method,params)=>h.event({type:'notification',method,params:{threadId:'thread-1',...params}});

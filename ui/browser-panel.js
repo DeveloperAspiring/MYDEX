@@ -9,6 +9,8 @@
     hide:$('browser-panel-hide'), resizer:$('browser-panel-resizer'), status:$('browser-panel-status'),
     empty:$('browser-panel-empty'), hint:$('browser-panel-width-hint'), workspace:document.querySelector?.('.workspace-content'),
     tabs:$('browser-tabs'), add:$('browser-tab-new'),
+    manualStart:$('browser-manual-start'), agentResume:$('browser-agent-resume'), pairStart:$('browser-pair-start'), pairStop:$('browser-pair-stop'),
+    sharedStatus:$('browser-shared-status'), pairPanel:$('browser-pair-code-panel'), pairCode:$('browser-pair-code'), pairCopy:$('browser-pair-copy'), pairExpiry:$('browser-pair-expiry'),
   };
   if(!ui.panel||!ui.toggle||!ui.host)return;
   const api=window.mydex;
@@ -16,8 +18,19 @@
   const savedWidth=Number(storage.get('mydex.browserPanel.width','480'));
   const state={visible:false,open:false,loading:false,pending:false,stopping:false,addressDirty:false,url:'',title:'',canGoBack:false,canGoForward:false,width:Number.isFinite(savedWidth)?savedWidth:480,resizing:false,layoutKey:null,layoutTimer:null,layoutRevision:0,destroyed:false};
   Object.assign(state,{tabs:[],activeTabId:null,maxTabs:8,revision:-1,tabNodes:new Map(),tabSerial:0,navigation:new Map(),stops:new Set(),interaction:0,pendingTabReveal:false});
+  Object.assign(state,{manual:false,shared:{paired:false,waiting:false},pairCode:'',pairExpiry:0,pairTimer:null,pairBusy:false});
   const invoke=async(method,params={})=>{if(!api?.invoke)throw Error('앱 연결을 사용할 수 없습니다.');return api.invoke(method,params);};
   const notice=(message,tone='neutral')=>{ui.status.textContent=message;ui.status.dataset.tone=tone;};
+  function clearPairCode(){clearTimeout(state.pairTimer);state.pairTimer=null;state.pairCode='';state.pairExpiry=0;ui.pairCode.value='';ui.pairPanel.hidden=true;ui.pairExpiry.textContent='';}
+  function renderControls(){
+    ui.manualStart.hidden=state.manual;ui.agentResume.hidden=!state.manual;
+    ui.manualStart.disabled=state.pairBusy;ui.agentResume.disabled=state.pairBusy;
+    ui.pairStart.hidden=state.shared.paired||state.shared.waiting;ui.pairStart.disabled=state.pairBusy;
+    ui.pairStop.hidden=!state.shared.paired&&!state.shared.waiting;ui.pairStop.disabled=state.pairBusy;
+    ui.sharedStatus.textContent=state.manual?'직접 조작 중입니다. 에이전트 작업은 일시 중지됩니다.':state.shared.paired?'외부 탭이 연결되었습니다. 동작마다 브라우저 확장에서 직접 승인해야 합니다.':state.shared.waiting?'연결 코드 입력을 기다리는 중입니다.':'에이전트가 브라우저를 조작합니다.';
+    ui.pairPanel.hidden=!state.pairCode||state.shared.paired||Date.now()>=state.pairExpiry;
+    if(!ui.pairPanel.hidden){const left=Math.max(0,Math.ceil((state.pairExpiry-Date.now())/1000));ui.pairExpiry.textContent=`이 코드는 ${left}초 뒤 만료됩니다. 외부 탭의 Mydex 확장 프로그램 창에 입력하세요.`;}
+  }
   const errorMessage=error=>error?.message||String(error||'페이지를 열지 못했습니다.');
   const pageError=result=>{
     const code=typeof result.error==='string'?result.error:result.error?.code;
@@ -124,11 +137,16 @@
     for(const key of ['open','loading','canGoBack','canGoForward'])if(typeof result[key]==='boolean')state[key]=result[key];
     if(typeof result.url==='string')state.url=result.url;
     if(typeof result.title==='string')state.title=result.title;
+    if(typeof result.manual==='boolean')state.manual=result.manual;
+    if(result.shared&&typeof result.shared==='object'){
+      state.shared={paired:result.shared.paired===true,waiting:result.shared.waiting===true};
+      if(state.shared.paired||(!state.shared.waiting&&state.pairCode))clearPairCode();
+    }
     if(previousTab!==state.activeTabId){state.addressDirty=false;ui.address.value=state.url;state.pendingTabReveal=true;}
     if(result.error)notice(pageError(result),'error');
     else notice(state.loading?'페이지를 불러오는 중입니다.':state.tabs.length>=state.maxTabs?'탭은 최대 8개입니다. 새 탭을 열려면 사용 중인 탭을 닫아 주세요.':state.open&&state.url?'에이전트와 같은 페이지를 보고 있습니다.':'주소를 입력해 웹페이지를 여세요.');
     if(!wasOpen&&state.open&&!state.visible)show({focus:false});
-    render();refreshLayout();return true;
+    render();renderControls();refreshLayout();return true;
   }
   async function run(method,params={},options={}){
     const tabAction=['browser-panel:tab-new','browser-panel:tab-select','browser-panel:tab-close'].includes(method),stop=method==='browser-panel:stop';
@@ -171,6 +189,19 @@
     return url.href;
   }
   ui.toggle.addEventListener('click',()=>state.visible?hide():show());ui.hide.addEventListener('click',hide);
+  async function controlAction(method,params={}){state.pairBusy=true;renderControls();try{const result=await invoke('browser-panel:'+method,params);apply(result);return result;}catch(error){notice(errorMessage(error),'error');return null;}finally{state.pairBusy=false;renderControls();}}
+  ui.manualStart.addEventListener('click',()=>controlAction('manual',{enabled:true}));
+  ui.agentResume.addEventListener('click',()=>controlAction('manual',{enabled:false}));
+  ui.pairStart.addEventListener('click',async()=>{
+    state.pairBusy=true;renderControls();try{
+      const result=await invoke('browser-panel:pair');if(typeof result?.code!=='string'||result.code.length>80)throw Error('연결 코드를 만들지 못했습니다.');
+      state.pairCode=result.code;state.pairExpiry=Date.now()+120000;ui.pairCode.value=state.pairCode;ui.pairPanel.hidden=false;renderControls();
+      clearTimeout(state.pairTimer);state.pairTimer=setTimeout(()=>{clearPairCode();renderControls();notice('외부 탭 연결 코드가 만료되었습니다. 다시 연결하세요.');},120000);
+      await invoke('browser-panel:state').then(apply);
+    }catch(error){clearPairCode();notice(errorMessage(error),'error');}finally{state.pairBusy=false;renderControls();}
+  });
+  ui.pairStop.addEventListener('click',async()=>{clearPairCode();await controlAction('unpair');});
+  ui.pairCopy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(state.pairCode);ui.pairCopy.textContent='복사됨';setTimeout(()=>{ui.pairCopy.textContent='복사';},1200);}catch{ui.pairCode.focus();ui.pairCode.select();notice('연결 코드를 선택했습니다. Ctrl+C로 복사하세요.');}});
   ui.address.addEventListener('input',()=>{state.addressDirty=true;++state.interaction;});
   ui.address.addEventListener('blur',()=>{if(!state.addressDirty)ui.address.value=state.url;});
   ui.form.addEventListener('submit',event=>{
@@ -207,5 +238,5 @@
   window.MydexBrowserPanel=Object.freeze({show,hide,refreshLayout,isVisible:()=>state.visible,apply});
   render();if(storage.get('mydex.browserPanel.visible','false')==='true')show({focus:false});
   invoke('browser-panel:state').then(apply).catch(error=>notice(errorMessage(error),'error'));
-  window.addEventListener('beforeunload',()=>{state.destroyed=true;clearTimeout(state.layoutTimer);resizeObserver?.disconnect();observer?.disconnect();if(typeof unsubscribe==='function')unsubscribe();},{once:true});
+  window.addEventListener('beforeunload',()=>{state.destroyed=true;clearTimeout(state.layoutTimer);clearTimeout(state.pairTimer);resizeObserver?.disconnect();observer?.disconnect();if(typeof unsubscribe==='function')unsubscribe();},{once:true});
 })();

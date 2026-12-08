@@ -169,31 +169,56 @@ function build(args) {
     if (!inside(webRuntime, workspace) || inside(webRuntime, out) || inside(out, webRuntime)) throw new Error('Web runtime must be a separate directory inside the workspace');
     for (const relative of ['node.exe','node_modules/playwright-core/package.json','node_modules/cheerio/package.json','node_modules/tough-cookie/package.json','LICENSE.node.txt']) assertRegular(path.join(webRuntime, relative));
     copyCleanDirectory(webRuntime, 'resources/mydex-web');
-    for (const name of ['web-mcp.cjs','web-tools.cjs','document-index.cjs','workspace-services.cjs','browser-panel-bridge.cjs','browser-observation.cjs','browser-diagnostics.cjs','browser-visual-result.cjs']) copy(path.join(appDir, 'src', name), `resources/mydex-web/${name}`);
+    for (const name of ['role-transport.cjs','web-mcp.cjs','web-tools.cjs','document-index.cjs','workspace-services.cjs','browser-panel-bridge.cjs','browser-observation.cjs','browser-diagnostics.cjs','browser-visual-result.cjs']) copy(path.join(appDir, 'src', name), `resources/mydex-web/${name}`);
     manifest.web_runtime = { bundled:true, node_sha256:fileHash(path.join(webRuntime,'node.exe')), playwright:JSON.parse(fs.readFileSync(path.join(webRuntime,'node_modules/playwright-core/package.json'),'utf8')).version, cheerio:JSON.parse(fs.readFileSync(path.join(webRuntime,'node_modules/cheerio/package.json'),'utf8')).version, inference:'configured local model only', network:'external web search only in web mode; official docs queries use local SQLite; manual docs refresh uses anonymous allowlisted docs hosts' };
   }
   manifest.native_integrity_stamp = electronRoot?{status:'vendor_binary_unchanged',fuses_changed:false,executable_sha256:fileHash(path.join(out,'ChatGPT.exe')),asar_sha256:manifest.clean_app.asar_sha256,note:'Official generic Electron distribution; no Owl embedded metadata stamp is applied. ASAR/source hashes are recorded separately.'}:stampCopy(path.join(out, 'ChatGPT.exe'), manifest.clean_app.header_json_sha256);
-  fs.writeFileSync(path.join(out, 'Start-Mydex.cmd'), '@echo off\r\nsetlocal\r\nif not defined MYDEX_DATA_DIR set "MYDEX_DATA_DIR=%~dp0data"\r\nstart "" "%~dp0ChatGPT.exe" "--user-data-dir=%MYDEX_DATA_DIR%\\chromium-native" --disable-background-networking --disable-component-update --disable-sync --no-first-run\r\nendlocal\r\n');
-  fs.writeFileSync(path.join(out, 'Start-Mydex.ps1'), "$ErrorActionPreference = 'Stop'\n$mydexData = if ($env:MYDEX_DATA_DIR) { $env:MYDEX_DATA_DIR } else { Join-Path $PSScriptRoot 'data' }\n$previousMydexData = $env:MYDEX_DATA_DIR\ntry {\n    $env:MYDEX_DATA_DIR = $mydexData\n    Start-Process -FilePath (Join-Path $PSScriptRoot 'ChatGPT.exe') -ArgumentList @(('\"--user-data-dir=' + (Join-Path $mydexData 'chromium-native') + '\"'), '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run') -WindowStyle Normal\n}\nfinally { $env:MYDEX_DATA_DIR = $previousMydexData }\n");
+  fs.writeFileSync(path.join(out, 'Start-Mydex.cmd'), '@echo off\r\nsetlocal\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-Mydex.ps1"\r\nendlocal\r\n');
+  const fallbackLauncher = `$ErrorActionPreference = 'Stop'
+$mydexData = $env:MYDEX_DATA_DIR
+if ([string]::IsNullOrWhiteSpace($mydexData)) {
+    $sidecar = Join-Path $PSScriptRoot 'Mydex.default-data-dir'
+    if (Test-Path -LiteralPath $sidecar -PathType Leaf) {
+        $mydexData = [IO.File]::ReadAllText($sidecar).Trim()
+        if (![IO.Path]::IsPathRooted($mydexData) -or !(Test-Path -LiteralPath $mydexData -PathType Container)) { throw 'The configured Mydex profile is missing or invalid.' }
+    } else {
+        $localAppData = $env:LOCALAPPDATA
+        if ([string]::IsNullOrWhiteSpace($localAppData)) { $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData) }
+        if ([string]::IsNullOrWhiteSpace($localAppData)) { throw 'Windows did not provide a local application data directory.' }
+        $mydexData = Join-Path (Join-Path $localAppData 'Mydex') 'data'
+    }
+}
+$mydexData = [IO.Path]::GetFullPath($mydexData)
+$chromium = Join-Path $mydexData 'chromium-native'
+New-Item -ItemType Directory -Force -Path $chromium | Out-Null
+$env:MYDEX_DATA_DIR = $mydexData
+Start-Process -FilePath (Join-Path $PSScriptRoot 'ChatGPT.exe') -ArgumentList @(('"--user-data-dir=' + $chromium + '"'), '--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run') -WindowStyle Normal
+`;
+  fs.writeFileSync(path.join(out, 'Start-Mydex.ps1'), fallbackLauncher);
   manifest.launcher = 'Start-Mydex.cmd';
   const launcherSource = path.join(appDir, 'scripts', 'launcher.cs');
+  const profileImportSource = path.join(appDir, 'scripts', 'profile-import.cs');
   const compiler = ['C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe', 'C:/Windows/Microsoft.NET/Framework/v4.0.30319/csc.exe'].find(file => fs.existsSync(file));
-  if (compiler && fs.existsSync(launcherSource)) {
+  if (compiler && fs.existsSync(launcherSource) && fs.existsSync(profileImportSource)) {
     assertRegular(launcherSource);
-    execFileSync(compiler, ['/nologo', '/target:winexe', '/optimize+', '/reference:System.Windows.Forms.dll', `/out:${path.join(out, 'Mydex.exe')}`, launcherSource], { windowsHide: true, stdio: 'pipe' });
-    manifest.native_launcher = { file: 'Mydex.exe', source: launcherSource, source_sha256: fileHash(launcherSource), compiler, sha256: fileHash(path.join(out, 'Mydex.exe')), arguments: 'Isolated data/chromium-native with local desktop flags; no caller arguments accepted' };
+    assertRegular(profileImportSource);
+    execFileSync(compiler, ['/nologo', '/target:winexe', '/optimize+', '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll', `/out:${path.join(out, 'Mydex.exe')}`, launcherSource, profileImportSource], { windowsHide: true, stdio: 'pipe' });
+    manifest.native_launcher = { file: 'Mydex.exe', source: launcherSource, source_sha256: fileHash(launcherSource), compiler, sha256: fileHash(path.join(out, 'Mydex.exe')), arguments: 'Selected profile/chromium-native with local desktop flags; no caller arguments accepted' };
     manifest.launcher = 'Mydex.exe';
-    // All entry points share the native launcher's profile and QA boundary.
+    // Script entry points delegate to the native launcher's profile and QA boundary.
     fs.writeFileSync(path.join(out, 'Start-Mydex.cmd'), '@echo off\r\nsetlocal\r\nstart "" "%~dp0Mydex.exe"\r\nendlocal\r\n');
     fs.writeFileSync(path.join(out, 'Start-Mydex.ps1'), "$ErrorActionPreference = 'Stop'\nStart-Process -FilePath (Join-Path $PSScriptRoot 'Mydex.exe') -WindowStyle Normal\n");
-  } else manifest.native_launcher = { status: 'not_built', reason: 'Local C# compiler or launcher source unavailable; use Start-Mydex.cmd' };
+  } else {
+    manifest.native_launcher = { status: 'not_built', reason: 'Local C# compiler or launcher source unavailable; script launchers select the same local application data default' };
+    fs.writeFileSync(path.join(out, 'Start-Mydex.ps1'), fallbackLauncher);
+  }
   if (defaultDataDirectory) {
     if (!manifest.native_launcher.file) throw new Error('A default profile requires the native Mydex launcher compiler');
     const sidecar = path.join(out, 'Mydex.default-data-dir');
     if (fs.existsSync(sidecar)) { assertRegular(sidecar); if (fs.statSync(sidecar).nlink > 1) throw new Error('Default profile sidecar must not be a hard link'); }
     fs.writeFileSync(sidecar, defaultDataDirectory + '\n', 'utf8');
   }
-  manifest.profile = { precedence: ['MYDEX_DATA_DIR', 'Mydex.default-data-dir', 'adjacent data'], default_data_directory: defaultDataDirectory, copies_or_migrates_data: false, qa_opt_in: 'MYDEX_LAUNCHER_QA=1 plus explicit MYDEX_DATA_DIR', api_key_environment: 'inherited without reading personal files' };
+  manifest.profile = { precedence: ['MYDEX_DATA_DIR', 'Mydex.default-data-dir', '%LOCALAPPDATA%\\Mydex\\data', 'Environment.SpecialFolder.LocalApplicationData\\Mydex\\data'], default_data_directory: defaultDataDirectory, legacy_profile_import: 'fresh LocalApplicationData default only; explicit overrides and sidecars are left alone', qa_opt_in: 'MYDEX_LAUNCHER_QA=1 plus explicit MYDEX_DATA_DIR', api_key_environment: 'inherited without reading personal files' };
   manifest.stage = 'complete';
   manifest.native_signature_note = electronRoot?'The official Electron executable bytes are unchanged; no fuse or Authenticode metadata is edited. Installed Codex and prior releases are unchanged.':'ASAR metadata update changes only the copied executable; its original Authenticode signature is no longer valid. Installed original is unchanged.';
   manifest.native_cloud_code_note = electronRoot?'Original desktop cloud JavaScript is excluded and the UI runtime is official Electron. The copied local command engine remains a binary component; complete cloud-related native engine code removal is not claimed.':'Original desktop cloud JavaScript is excluded. Copied native engine/runtime remain binary components; complete native cloud code removal is not claimed.';

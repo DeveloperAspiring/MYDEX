@@ -58,3 +58,16 @@ test('shutdown aborts an in-flight workflow before it can start a new native eng
   const before=FakeEngine.starts,task=c.invoke('workflows:run',{id:template.id});const rejected=assert.rejects(task,/종료|취소/);await next();
   c.features.stopScheduler();await Promise.all([c.stop(),c.features.drained()]);release();await rejected;await next();assert.equal(FakeEngine.starts,before);assert.equal(c.engine,null);
 });
+test('history landing can inspect capabilities without opening a workspace or its web configuration',t=>{
+  const {c}=fixture(t);
+  const saved=c.settings(true);
+  c.settings=()=>({...saved,workspace:null,workspaceAvailable:false});
+  let webChecks=0;
+  c.web.status=()=>{webChecks++;return {};};
+  const capabilities=c.features.capabilities();
+  assert.equal(webChecks,0);
+  const patch=capabilities.tools.find(tool=>tool.name==='native_patch_helper');
+  assert.equal(patch.available,false);
+  assert.match(patch.reason,/프로젝트 폴더/);
+  assert.ok(capabilities.tools.filter(tool=>tool.source==='native').every(tool=>!tool.available));
+});

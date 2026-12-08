@@ -1,0 +1,49 @@
+{
+  "name": "mydex-local-chat",
+  "displayName": "Mydex Local Chat",
+  "publisher": "mydex-local",
+  "version": "0.15.0",
+  "description": "현재 로컬 프로젝트의 편집기 문맥과 Mydex 대화를 연결합니다.",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onCommand:mydex.connect"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "mydex.connect",
+        "title": "Mydex: 로컬 대화 연결"
+      },
+      {
+        "command": "mydex.context",
+        "title": "Mydex: 현재 편집기 문맥 공유"
+      },
+      {
+        "command": "mydex.chat",
+        "title": "Mydex: 현재 대화 열기"
+      },
+      {
+        "command": "mydex.send",
+        "title": "Mydex: 현재 대화에 메시지 보내기"
+      },
+      {
+        "command": "mydex.disconnect",
+        "title": "Mydex: 연결 해제"
+      }
+    ]
+  }
+}

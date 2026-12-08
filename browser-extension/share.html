@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>Mydex 탭 공유</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;margin:24px;overflow-wrap:anywhere;color-scheme:light dark}h1{font-size:20px}input{display:block;width:95%;padding:8px;margin:8px 0}button{padding:6px 12px;margin:4px}pre{white-space:pre-wrap}</style>
+<script src="share.js" defer></script></head>
+<body><h1>이 탭을 Mydex와 공유</h1><p id="site"></p>
+<form id="connect"><label>브라우저 패널에서 발급한 연결 코드<input id="code" type="password" required autocomplete="off"></label>
+<button>탭 공유 시작</button></form>
+<p id="status" role="status">연결하면 이 탭의 표시된 텍스트와 조작 항목을 프로젝트 대화에서 읽을 수 있습니다. 이 창을 열어 두세요.</p>
+<section id="request" hidden><h2>요청된 동작</h2><pre id="details"></pre><button id="accept">한 번 실행</button><button id="decline">거절</button></section>
+<button id="stop" hidden>공유 종료</button></body></html>

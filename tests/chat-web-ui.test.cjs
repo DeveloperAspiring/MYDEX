@@ -31,7 +31,9 @@ async function boot({messages,override}={}){
   const document={documentElement:new Element('html'),body:new Element('body'),getElementById:get,createElement(tag){const node=new Element(tag);created.push(node);return node;},createTextNode(value){const node=new Element('#text');node.textContent=value;return node;},addEventListener(){}};
   const sandbox={window,document,URL,console,Map,Set,Promise,setTimeout,clearTimeout,Event:class{constructor(type){this.type=type;}},navigator:{clipboard:{writeText:async()=>{}}},localStorage:{getItem(){return null;},setItem(){}}};
   const realm=vm.createContext(sandbox);for(const name of ['markdown.js','app.js','workbench.js'])vm.runInContext(fs.readFileSync(path.join(ui,name),'utf8'),realm,{filename:name});
-  await settle();return {get,calls,local:window.MydexLocal,event(value){for(const fn of handlers)fn(value);},messages:()=>get('messages').children.filter(node=>node!==get('empty-state'))};
+  await settle();
+  await window.MydexLocal.selectProject('C:/workspace/test');
+  return {get,calls,local:window.MydexLocal,event(value){for(const fn of handlers)fn(value);},messages:()=>get('messages').children.filter(node=>node!==get('empty-state'))};
 }
 const approval=(id=1,params={})=>({type:'mcp-input',method:'mcpServer/elicitation/request',id,params:{mode:'form',serverName:'mydex_web',message:'Allow the mydex_web MCP server to run tool "browser_open"?',requestedSchema:{type:'object',properties:{}},...params}});
 const buttons=card=>card.children.at(-1).children;

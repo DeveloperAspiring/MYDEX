@@ -37,7 +37,8 @@ class BrowserFrameGuards{
   const live=()=>!this.closed&&!this.failed&&!record.detached&&this.sessions.get(record.id)===record;
   const send=async(method,params={})=>{if(!live())return false;try{await this.command(method,params,record.id);}catch(error){if(!live())return false;throw error;}return live();};
   if(record.type==='iframe'){
-   for(const [method,params]of [['Page.enable',{}],['Page.setInterceptFileChooserDialog',{enabled:true}],['Page.addScriptToEvaluateOnNewDocument',{source:this.capabilitySource,runImmediately:true}],['Network.setBypassServiceWorker',{bypass:true}],['Network.setBlockedURLs',{urls:['ws://*','wss://*','file://*','ftp://*']}],['Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true}]])if(!await send(method,params))return;
+   const blockedURLs=[...(this.page.policy?.config?.realtimeOrigins?.length?[]:['ws://*','wss://*']),'file://*','ftp://*'];
+   for(const [method,params]of [['Page.enable',{}],['Page.setInterceptFileChooserDialog',{enabled:true}],['Page.addScriptToEvaluateOnNewDocument',{source:this.capabilitySource,runImmediately:true}],['Network.setBypassServiceWorker',{bypass:true}],['Network.setBlockedURLs',{urls:blockedURLs}],['Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true}]])if(!await send(method,params))return;
   }else if(record.type!=='worker'){
    if(live())await this.command('Target.closeTarget',{targetId:record.targetId});
    if(live())throw fail('BROWSER_INTERCEPTION_LOST','An unsupported browser target was blocked.');return;

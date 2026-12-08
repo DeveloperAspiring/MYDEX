@@ -39,3 +39,44 @@ test('verified HTTP403 reaches explicit HTTP error classification instead of gen
  const page=new BrowserPage({window:{},WebContentsView:null,session:{}});page.policy=policy;page.key='fixture';page.view={webContents:wc};page.documentState=()=>({url,committed,httpStatus:committed?403:null,failed:false});page.ensurePage=page.captureOrigin=page.save=async()=>{};page.applyLayout=()=>{};page.emit=()=>{};policy.page={locator:()=>({evaluate:async()=>({text:'HTTP403 fixture',controls:0})})};policy.checkedUrl=async value=>({url:new URL(value)});policy.browserState=async()=>({sourceURL:url,pageHealth:{state:'http-error',httpStatus:403,isError:true,taskVerified:false}});t.after(()=>policy.close());
  await assert.rejects(page.tool('browser_open',{url}),e=>e.code==='BROWSER_PAGE_HTTP_ERROR'&&e.details.httpStatus===403);
 });
+
+test('development reads and WebSockets require a live project tab, top origin and initiating frame', async t => {
+  const f = fixture(t);
+  const dev = 'http://localhost:8031';
+  f.policy.config.devOrigins = [dev];
+  f.policy.config.realtimeOrigins = ['ws://localhost:8031'];
+  let top = dev;
+  f.view.webContents.getURL = () => top;
+  const request = {id: 11, method: 'GET', url: dev + '/asset', resourceType: 'xhr',
+    webContentsId: 7, frame: {origin: dev}, initiatorOrigin: dev};
+  await f.network.guard(request);
+  const socket = {...request, id: 12, url: 'ws://localhost:8031/live', resourceType: 'webSocket'};
+  await f.network.guard(socket);
+  f.network.guardHeaders({...socket, requestHeaders: {Origin: dev, Upgrade: 'websocket'}});
+  assert.throws(() => f.network.guardHeaders({...socket, requestHeaders: {Origin: 'null', Upgrade: 'websocket'}}),
+    {code: 'BROWSER_REQUEST_BLOCKED'});
+  for (const details of [request, socket]) {
+    for (const change of [{frame: null}, {frame: {origin: 'null'}}, {frame: {origin: 'https://other.example'}},
+      {initiatorOrigin: 'https://other.example'}, {frame: {origin: dev, detached: true}}, {webContentsId: -1}]) {
+      await assert.rejects(f.network.guard({...details, ...change}), {code: 'BROWSER_ROUTING_UNAVAILABLE'});
+    }
+  }
+  top = 'https://public.example';
+  const publicSource = {frame: {origin: top}, initiatorOrigin: top};
+  await assert.rejects(f.network.guard({...request, ...publicSource}), {code: 'WEB_BLOCKED_URL'});
+  await assert.rejects(f.network.guard({...socket, ...publicSource}), {code: 'WEB_BLOCKED_URL'});
+  assert.equal(f.checks(), 2);
+});
+
+test('only an explicit native navigation can start a development document before the frame commits', async t => {
+  const f = fixture(t);
+  const origin = 'http://localhost:8031';
+  f.policy.config.devOrigins = [origin];
+  f.page.requestedDevOrigin = origin;
+  const request = {id: 10, url: origin + '/', method: 'GET', webContentsId: 7,
+    resourceType: 'mainFrame', frame: {origin: 'null'}};
+  await f.network.guard(request);
+  assert.equal(f.checks(), 1);
+  await assert.rejects(f.network.guard({...request, initiatorOrigin: 'https://public.example'}), {code: 'BROWSER_ROUTING_UNAVAILABLE'});
+  await assert.rejects(f.network.guard({...request, resourceType: 'xhr'}), {code: 'BROWSER_ROUTING_UNAVAILABLE'});
+});

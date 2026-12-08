@@ -3,13 +3,13 @@ const http=require('node:http');
 const https=require('node:https');
 const crypto=require('node:crypto');
 const {endpoint}=require('./policy.cjs');
-const {inspectTools}=require('./tool-catalog.cjs');
+const {inspectTools,hideRoleTool}=require('./tool-catalog.cjs');
 const {prepareTools,createResponseTransform}=require('./ollama-tools.cjs');
 const {applyReasoningControls}=require('./settings.cjs');
 const {imageApiError}=require('./local-image-input.cjs');
 
 class LocalProxy {
-  constructor(settings,{apiKey,onTools,onToolDiagnostic}={}){this.settings={...settings,baseUrl:endpoint(settings.baseUrl)};if(apiKey){try{http.validateHeaderValue('authorization','Bearer '+apiKey);}catch{throw Error('로컬 API 키 값에 지원하지 않는 문자가 있습니다.');}}this.apiKey=apiKey;this.onTools=onTools;this.onToolDiagnostic=onToolDiagnostic;this.diagnostics=[];this.token=crypto.randomBytes(32).toString('hex');this.sockets=new Set();this.requests=new Set();this.audit=[];}
+  constructor(settings,{apiKey,onTools,onToolDiagnostic,roleToolVisible}={}){this.settings={...settings,baseUrl:endpoint(settings.baseUrl)};if(apiKey){try{http.validateHeaderValue('authorization','Bearer '+apiKey);}catch{throw Error('로컬 API 키 값에 지원하지 않는 문자가 있습니다.');}}this.apiKey=apiKey;this.onTools=onTools;this.onToolDiagnostic=onToolDiagnostic;this.roleToolVisible=roleToolVisible;this.diagnostics=[];this.token=crypto.randomBytes(32).toString('hex');this.sockets=new Set();this.requests=new Set();this.audit=[];}
   toolDiagnostic(value){
     const safe={code:String(value.code??'tool_response_invalid').slice(0,80),tool:String(value.tool??'').slice(0,128),action:String(value.action??'stream_rejected').slice(0,48),...(typeof value.call_id==='string'?{call_id:value.call_id.slice(0,160)}:{}),time:new Date().toISOString()};
     this.diagnostics.push(safe);if(this.diagnostics.length>128)this.diagnostics.shift();
@@ -37,7 +37,10 @@ class LocalProxy {
         // Only an explicit supported local protocol may receive reasoning controls.
         // Tool calls and IDs remain unchanged; an engine default cannot override the user's selection.
         try{applyReasoningControls(data,this.settings);}catch{res.writeHead(400);res.end('{"error":{"message":"Invalid local reasoning settings"}}');return;}data.store=false;
-        let catalog;try{catalog=inspectTools(data);}catch{res.writeHead(400);res.end();return;}
+        let catalog;try{
+          if(this.roleToolVisible?.(req.headers['thread-id'])!==true)hideRoleTool(data);
+          catalog=inspectTools(data);
+        }catch{res.writeHead(400);res.end();return;}
         if(catalog.hosted){res.writeHead(400);res.end('{"error":{"message":"Hosted tools are unavailable in Mydex"}}');return;}
         this.onTools?.(catalog.tools);
         try{const prepared=prepareTools(data);responseMapping=prepared.mapping;imageInputs=prepared.imageInputs;body=Buffer.from(JSON.stringify(prepared.body));}

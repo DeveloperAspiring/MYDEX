@@ -17,6 +17,13 @@ function verified(root,file,check,maxBytes=Infinity){
   finally{fs.closeSync(fd);}return before;
 }
 function unlinkVerified(root,file,check,maxBytes){const before=verified(root,file,check,maxBytes);if(!same(before,owned(root,file)))throw Error('검사 중 파일이 변경되었습니다.');fs.unlinkSync(file);}
+function checkSessionMeta(fd,stat,threadId,limit=65536){
+  const bytes=Buffer.alloc(Math.min(stat.size,limit));
+  const count=fs.readSync(fd,bytes,0,bytes.length,0),end=bytes.subarray(0,count).indexOf(10);
+  if(end<1)throw Error('session_meta 첫 행을 확인할 수 없습니다.');
+  const record=JSON.parse(bytes.toString('utf8',0,end));
+  if(record.type!=='session_meta'||record.payload?.id!==threadId)throw Error('네이티브 session_meta.id가 일치하지 않습니다.');
+}
 function cleanupNative(dataRoot,threadId){
   const result={removed:0,missing:true,warnings:[]};
   if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(threadId)){result.warnings.push('네이티브 대화 ID 형식이 확인되지 않아 세션 파일을 추측해 삭제하지 않았습니다.');return result;}
@@ -31,7 +38,7 @@ function cleanupNative(dataRoot,threadId){
       const candidate=entry.name.startsWith('rollout-')&&entry.name.endsWith('-'+threadId+'.jsonl');
       if(entry.isSymbolicLink()){result.warnings.push('세션 링크를 건너뛰었습니다.');continue;}
       if(entry.isDirectory())visit(file,depth+1);
-      else if(candidate){result.missing=false;try{unlinkVerified(dataRoot,file,(fd,stat)=>{const bytes=Buffer.alloc(Math.min(stat.size,65536)),n=fs.readSync(fd,bytes,0,bytes.length,0),line=bytes.subarray(0,n).toString('utf8').split('\n')[0];if(!line||!bytes.subarray(0,n).includes(10))throw Error('session_meta 첫 행을 확인할 수 없습니다.');const record=JSON.parse(line);if(record.type!=='session_meta'||record.payload?.id!==threadId)throw Error('네이티브 session_meta.id가 일치하지 않습니다.');});result.removed++;}catch(error){result.warnings.push('세션 파일 정리 실패: '+error.message);}}
+      else if(candidate){result.missing=false;try{unlinkVerified(dataRoot,file,(fd,stat)=>checkSessionMeta(fd,stat,threadId));result.removed++;}catch(error){result.warnings.push('세션 파일 정리 실패: '+error.message);}}
     }
   }
   for(const name of ['sessions','archived_sessions']){const dir=path.join(engine,name);try{if(fs.lstatSync(dir,{throwIfNoEntry:false}))visit(dir,0);}catch(error){result.warnings.push('세션 정리 실패: '+error.message);}}
@@ -50,4 +57,4 @@ function cleanupImages(dataRoot,ids,chats){
     }catch(error){result.warnings.push('이미지 파일 정리 실패: '+error.message);}
   }return result;
 }
-module.exports={cleanupNative,cleanupImages};
+module.exports={cleanupNative,cleanupImages,owned,verified,checkSessionMeta};

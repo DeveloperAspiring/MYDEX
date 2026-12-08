@@ -38,6 +38,17 @@ test('native resolution and thread completion invalidate pending approval replie
   assert.throws(()=>engine.respondApproval({requestId:72,decision:'accept'}),/no longer pending/);
 });
 
+test('review root completion clears the internal live turn while interrupts keep its native ID',async t=>{
+  const {engine,writes,child}=setup(t,(message)=>{if(message.method==='turn/interrupt')setImmediate(()=>child.stdout.write(JSON.stringify({id:message.id,result:{ok:true}})+'\n'));});await engine.start();
+  engine._message({method:'turn/started',params:{threadId:'review-thread',turn:{id:'internal-turn',rootTurnId:'review-root',status:'inProgress'}}});
+  assert.equal(engine.liveTurns.get('review-thread').turnId,'internal-turn');assert.equal(engine.liveTurns.get('review-thread').rootTurnId,'review-root');
+  await engine.interruptAll();assert.deepEqual(writes.find(message=>message.method==='turn/interrupt').params,{threadId:'review-thread',turnId:'internal-turn'});
+  engine._message({method:'turn/completed',params:{threadId:'review-thread',turn:{id:'review-root',rootTurnId:'review-root',status:'completed'}}});
+  assert.equal(engine.liveTurns.has('review-thread'),false);assert.equal(engine.finishedTurns.has('review-thread:review-root'),true);
+  engine._message({method:'turn/started',params:{threadId:'review-thread',turn:{id:'next-internal',rootTurnId:'review-root',status:'inProgress'}}});
+  assert.equal(engine.liveTurns.has('review-thread'),false);
+});
+
 test('starts a private stdio server and sends the negotiated initialization', async t => {
   const { engine, writes, calls } = setup(t);
   await Promise.all([engine.start(), engine.start()]);

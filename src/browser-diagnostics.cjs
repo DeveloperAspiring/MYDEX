@@ -3,6 +3,9 @@
 // Only our fixed diagnostics and small typed metadata may cross the browser
 // bridge. Never forward raw Chromium, page-script, network or credential errors.
 const MESSAGES=Object.freeze({
+  BROWSER_MANUAL_CONTROL:'The user has control of the browser. Wait for the user to return control.',
+  BROWSER_SHARED_NOT_READY:'Pair the external tab and keep its sharing window open before reading it.',
+  BROWSER_SHARED_PENDING:'An action is awaiting confirmation in the external tab sharing window.',
   BROWSER_SELECTOR:'The selector must match exactly one element. Read fresh page controls.',
   BROWSER_SELECTOR_INVALID:'The CSS selector is invalid. Use a selector returned by browser_read.',
   BROWSER_TARGET_NOT_FOUND:'No matching element appeared before the wait ended. Search with browser_read query or scope.',

@@ -8,21 +8,30 @@ internal static class MydexLauncher
 {
     // A release may opt in to one existing local profile without relocating it.
     // An explicit environment override always wins, including QA profiles.
-    private static string SelectDataDirectory(string root)
+    private static string SelectDataDirectory(string root, out bool useFreshAppDataDefault)
     {
+        useFreshAppDataDefault = false;
         string value = Environment.GetEnvironmentVariable("MYDEX_DATA_DIR");
         if (!String.IsNullOrWhiteSpace(value)) return Path.GetFullPath(value);
         string sidecar = Path.Combine(root, "Mydex.default-data-dir");
-        if (!File.Exists(sidecar)) return Path.Combine(root, "data");
+        string sidecarFile = MydexProfileImport.ExtendedLocalPath(sidecar);
+        if (!File.Exists(sidecarFile))
+        {
+            useFreshAppDataDefault = true;
+            value = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if (String.IsNullOrWhiteSpace(value)) value = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (String.IsNullOrWhiteSpace(value)) throw new IOException("Windows did not provide a local application data directory.");
+            return Path.GetFullPath(Path.Combine(value, "Mydex", "data"));
+        }
         EnsureSafePath(sidecar);
-        if (new FileInfo(sidecar).Length > 8192) throw new IOException("The default profile path is too large.");
-        value = File.ReadAllText(sidecar).Trim();
+        if (new FileInfo(sidecarFile).Length > 8192) throw new IOException("The default profile path is too large.");
+        value = File.ReadAllText(sidecarFile).Trim();
         if (String.IsNullOrWhiteSpace(value) || value.IndexOfAny(new char[] { '\r', '\n', '\0', '"' }) >= 0 || !Path.IsPathRooted(value) || value.Length < 3 || value[1] != ':' || (value[2] != '\\' && value[2] != '/'))
             throw new IOException("The default profile must be one absolute local directory path.");
         string data = Path.GetFullPath(value);
         EnsureSafePath(data);
         // A missing shared profile must not silently become a fresh profile.
-        if (!Directory.Exists(data)) throw new DirectoryNotFoundException("The configured Mydex profile is missing: " + data);
+        if (!Directory.Exists(MydexProfileImport.ExtendedLocalPath(data))) throw new DirectoryNotFoundException("The configured Mydex profile is missing: " + data);
         return data;
     }
 
@@ -33,7 +42,7 @@ internal static class MydexLauncher
         foreach (string part in full.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
             if (String.Equals(part, ".codex", StringComparison.OrdinalIgnoreCase) || String.Equals(part, "WindowsApps", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Mydex cannot use a protected installation or authentication directory.");
-        string current = full;
+        string current = MydexProfileImport.ExtendedLocalPath(full);
         while (!String.IsNullOrEmpty(current))
         {
             try
@@ -55,12 +64,14 @@ internal static class MydexLauncher
             string root = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
             string executable = Path.Combine(root, "ChatGPT.exe");
             EnsureSafePath(executable);
-            string data = SelectDataDirectory(root);
+            if (!File.Exists(MydexProfileImport.ExtendedLocalPath(executable))) throw new FileNotFoundException("The Mydex runtime is missing.", executable);
+            bool useFreshAppDataDefault;
+            string data = SelectDataDirectory(root, out useFreshAppDataDefault);
             EnsureSafePath(data);
+            if (useFreshAppDataDefault) MydexProfileImport.Prepare(root, data);
             string chromium = Path.Combine(data, "chromium-native");
             EnsureSafePath(chromium);
-            if (!File.Exists(executable)) throw new FileNotFoundException("The Mydex runtime is missing.", executable);
-            Directory.CreateDirectory(chromium);
+            Directory.CreateDirectory(MydexProfileImport.ExtendedLocalPath(chromium));
             var start = new ProcessStartInfo();
             start.FileName = executable;
             start.WorkingDirectory = root;

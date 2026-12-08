@@ -1,10 +1,25 @@
 'use strict';
+const { ROLE_SERVER_ID } = require('./role-transport.cjs');
+const roleNamespace = 'mcp__' + ROLE_SERVER_ID;
 const HOSTED_TYPES = new Set(['web_search','web_search_preview','image_generation','file_search','computer_use_preview']);
 function toolArrays(request) {
   const arrays = [];
   if (Array.isArray(request.tools)) arrays.push(request.tools);
   for (const item of request.input || []) if (item?.type === 'additional_tools' && Array.isArray(item.tools)) arrays.push(item.tools);
   return arrays;
+}
+function hideRoleTool(request) {
+  function isRoleTool(tool) {
+    return tool?.type === 'namespace' && tool.name === roleNamespace ||
+      tool?.type === 'function' && (tool.name === roleNamespace + '__delegate' ||
+        tool.namespace === roleNamespace && tool.name === 'delegate');
+  }
+  for (const tools of toolArrays(request)) {
+    for (let index = tools.length - 1; index >= 0; index--) {
+      if (isRoleTool(tools[index])) tools.splice(index, 1);
+    }
+  }
+  if (isRoleTool(request.tool_choice)) request.tool_choice = 'auto';
 }
 function inspectTools(request) {
   const tools = [], seen = new Set(); let hosted = false;
@@ -22,4 +37,4 @@ function inspectTools(request) {
   for (const array of toolArrays(request)) visit(array);
   return {tools,hosted};
 }
-module.exports={inspectTools};
+module.exports={inspectTools,hideRoleTool};

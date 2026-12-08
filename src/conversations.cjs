@@ -25,10 +25,11 @@ const clone = value => JSON.parse(JSON.stringify(value));
 const now = () => new Date().toISOString();
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\u0000-\u001f]/.test(value);
 const label = text => Array.from(String(text).trim().replace(/\s+/g, ' ')).slice(0, 64).join('') || '새 대화';
+const directoryAvailable = value => { try { return typeof value==='string'&&fs.statSync(value).isDirectory(); } catch { return false; } };
 
 function canonicalProject(value) {
   if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error('기존 프로젝트의 절대 경로를 선택하세요.');
-  const actual = fs.realpathSync.native(path.resolve(value));
+  let actual;try{actual=fs.realpathSync.native(path.resolve(value));}catch{throw Error('프로젝트 폴더를 찾을 수 없습니다. 다시 연결하세요.');}
   if (!fs.statSync(actual).isDirectory()) throw Error('프로젝트 폴더를 찾을 수 없습니다.');
   return actual;
 }
@@ -71,6 +72,7 @@ class ConversationStore {
       for (const m of c.messages) {
         if (!m || !validId(m.id) || ids.has(m.id) || !ROLES.has(m.role) || typeof m.text !== 'string' || m.text.length > 2000000 || typeof m.createdAt !== 'string' || !MESSAGE_STATUSES.has(m.status) || (m.turnId !== undefined && !validId(m.turnId))) throw Error('대화 메시지가 손상되었습니다.');
         if(m.toolMeta!==undefined){validateToolMeta(m.toolMeta,m.itemId);if(m.role!=='tool'||m.status!==messageStatus(m.toolMeta.status))throw Error('MCP 도구 저장 상태가 일치하지 않습니다.');}
+        if(m.reviewEvent!==undefined&&(!m.reviewEvent||m.reviewEvent.type!=='review'||!['entered','exited','failed'].includes(m.reviewEvent.phase)||typeof m.reviewEvent.target!=='string'||m.reviewEvent.target.length>20000||m.role!==(m.reviewEvent.phase==='exited'?'assistant':'system')))throw Error('코드 리뷰 기록이 손상되었습니다.');
         if(m.attachments!==undefined){validateMetadataList(m.attachments);if(m.role!=='user')throw Error('사용자 메시지만 이미지 첨부를 저장할 수 있습니다.');}
         ids.add(m.id);
       }
@@ -99,6 +101,7 @@ class ConversationStore {
   }
   mutate(fn) { const next = clone(this.load()); const result = fn(next); this._commit(next); return clone(result === undefined ? null : result); }
   project(id) { const p = this.load().projects.find(p => p.id === id); if (!p) throw Error('알 수 없는 프로젝트입니다.'); return clone(p); }
+  projectAvailable(id) { const p=this.project(id);return directoryAvailable(p.path); }
   chat(id) { const c = this.load().chats.find(c => c.id === id); if (!c) throw Error('이 앱에 저장된 대화만 열 수 있습니다.'); return clone(c); }
   hasChat(id) { return this.load().chats.some(c => c.id === id); }
   deletedChat(id){const record=this.load().deletedChats?.find(c=>c.threadId===id);return record?clone(record):null;}
@@ -135,8 +138,27 @@ class ConversationStore {
       d.projects.push(p); if (!d.selectedProjectId) d.selectedProjectId = p.id; return p;
     });
   }
+  relinkProject(id,directory) {
+    const actual=canonicalProject(directory),project=this.project(id);
+    const duplicate=this.load().projects.find(p=>p.id!==id&&projectPathHash(p.path)===projectPathHash(actual));
+    if(duplicate)throw Error('이 폴더는 이미 다른 프로젝트에 연결되어 있습니다.');
+    return this.mutate(d=>{const value=d.projects.find(p=>p.id===id);value.path=actual;value.name=path.basename(actual)||actual;value.updatedAt=now();return value;});
+  }
+  restoreProjectPath(id,previousPath) {
+    if(typeof previousPath!=='string'||!path.isAbsolute(previousPath))throw Error('프로젝트 이전 경로를 확인할 수 없습니다.');
+    return this.mutate(d=>{const value=d.projects.find(p=>p.id===id);if(!value)throw Error('알 수 없는 프로젝트입니다.');value.path=previousPath;value.name=path.basename(previousPath)||previousPath;value.updatedAt=now();return value;});
+  }
   selectProject(id) { this.project(id); return this.mutate(d => { d.selectedProjectId = id; return d.projects.find(p => p.id === id); }); }
-  listProjects() { const d = this.load(), p = d.projects.find(p => p.id === d.selectedProjectId),pendingDeletions=(d.deletedChats??[]).filter(c=>c.cleanupPending===true).map(({threadId,projectId})=>({threadId,projectId})),pendingProjectDeletions=(d.deletedProjects??[]).filter(p=>p.cleanupPending===true).map(({projectId})=>({projectId})); return { projects: d.projects.map(({ id, name, path, updatedAt }) => ({ id, name, path, updatedAt,chatCount:d.chats.filter(c=>c.projectId===id).length })).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt)), selectedProjectId: d.selectedProjectId, selectedThreadId: p?.lastThreadId || null,...(pendingDeletions.length?{pendingDeletions}:{}),...(pendingProjectDeletions.length?{pendingProjectDeletions}:{}) }; }
+  listProjects() {
+    const d=this.load(),selected=d.projects.find(p=>p.id===d.selectedProjectId),pendingDeletions=(d.deletedChats??[]).filter(c=>c.cleanupPending===true).map(({threadId,projectId})=>({threadId,projectId})),pendingProjectDeletions=(d.deletedProjects??[]).filter(p=>p.cleanupPending===true).map(({projectId})=>({projectId}));
+    return {projects:d.projects.map(({id,name,path,updatedAt})=>({id,name,path,updatedAt,available:directoryAvailable(path),chatCount:d.chats.filter(c=>c.projectId===id).length})).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)),selectedProjectId:d.selectedProjectId,selectedThreadId:selected?.lastThreadId||null,...(pendingDeletions.length?{pendingDeletions}:{}),...(pendingProjectDeletions.length?{pendingProjectDeletions}:{})};
+  }
+  recentChats({includeArchived=false}={}) {
+    if(typeof includeArchived!=='boolean')throw Error('보관 대화 표시 옵션이 올바르지 않습니다.');
+    const d=this.load(),projects=new Map(d.projects.map(p=>[p.id,p]));
+    return {chats:d.chats.filter(c=>includeArchived||!c.archived).map(c=>({id:c.id,projectId:c.projectId,projectName:projects.get(c.projectId)?.name??'',title:c.title,updatedAt:c.updatedAt,status:c.status,archived:!!c.archived,pinned:!!c.pinned})).sort((a,b)=>Number(b.pinned)-Number(a.pinned)||b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id))};
+  }
+  chatDetails(id) { const conversation=this.chat(id),project=this.project(conversation.projectId);return {conversation,project:{id:project.id,name:project.name,path:project.path,available:this.projectAvailable(project.id)}}; }
   listChats(projectId,{includeArchived=false}={}) { if(typeof includeArchived!=='boolean')throw Error('보관 대화 표시 옵션이 올바르지 않습니다.');const p = this.project(projectId);const chats=this.load().chats.filter(c => c.projectId === projectId&&(includeArchived||!c.archived)).map(({ id, projectId,title, updatedAt, status,archived,pinned,nativeHistoryMode }) => ({ id, projectId,title, updatedAt, status,archived:!!archived,pinned:!!pinned,nativeHistoryMode:nativeHistoryMode??'legacy' })).sort((a,b) => Number(b.pinned)-Number(a.pinned)||b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id));return {chats,selectedThreadId:chats.some(c=>c.id===p.lastThreadId)?p.lastThreadId:null}; }
   deselect() { const p = this.selectedProject(); if (!p) return null; return this.mutate(d => { d.projects.find(x => x.id === p.id).lastThreadId = null; return null; }); }
   selectChat(id) { const c = this.chat(id); return this.mutate(d => { d.selectedProjectId = c.projectId; d.projects.find(p => p.id === c.projectId).lastThreadId = id;const selected=d.chats.find(x => x.id === id);if(selected.archived)selected.archived=false;return selected; }); }
@@ -144,10 +166,10 @@ class ConversationStore {
     if (!validId(id) || this.hasChat(id)||this.deletedChat(id)) throw Error('대화 ID가 올바르지 않거나 이미 존재합니다.'); this.project(projectId);
     return this.mutate(d => { const stamp = now(), c = { id, projectId, title: '새 대화', createdAt: stamp, updatedAt: stamp, status: 'idle', messages: [],archived:false,pinned:false,...(metadata.nativeHistoryMode?{nativeHistoryMode:metadata.nativeHistoryMode}:{}) }; d.chats.push(c); d.selectedProjectId = projectId; const p = d.projects.find(p => p.id === projectId); p.lastThreadId = id; p.updatedAt = stamp; return c; });
   }
-  beginTurn(id, text, attachments=[]) {
+  beginTurn(id, text, attachments=[], {select=true}={}) {
     validateMetadataList(attachments);
     if (typeof text !== 'string' || !text.trim()&&!attachments.length || text.length > 1000000) throw Error('메시지 길이를 확인하세요.'); this.chat(id);
-    return this.mutate(d => { const c = d.chats.find(c => c.id === id), stamp = now(); if (!c.titleEdited&&c.messages.every(m => m.role !== 'user')) c.title = label(text||attachments[0]?.name); const m = { id: crypto.randomUUID(), role: 'user', text, createdAt: stamp, status: 'pending',...(attachments.length?{attachments:clone(attachments)}:{}) }; c.messages.push(m);c.archived=false;c.status = 'running'; c.updatedAt = stamp; const p = d.projects.find(p => p.id === c.projectId); p.lastThreadId = id; p.updatedAt = stamp; d.selectedProjectId = c.projectId; return m; });
+    return this.mutate(d => { const c = d.chats.find(c => c.id === id), stamp = now(); if (!c.titleEdited&&c.messages.every(m => m.role !== 'user')) c.title = label(text||attachments[0]?.name); const m = { id: crypto.randomUUID(), role: 'user', text, createdAt: stamp, status: 'pending',...(attachments.length?{attachments:clone(attachments)}:{}) }; c.messages.push(m);c.archived=false;c.status = 'running'; c.updatedAt = stamp; const p = d.projects.find(p => p.id === c.projectId); if(select){p.lastThreadId=id;d.selectedProjectId=c.projectId;}p.updatedAt=stamp;return m; });
   }
   renameChat(id,title){this.chat(id);if(typeof title!=='string')throw Error('대화 제목을 입력하세요.');const clean=title.trim().replace(/\s+/g,' ');if(!clean||Array.from(clean).length>128||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(clean))throw Error('대화 제목은 1~128자의 일반 텍스트여야 합니다.');return this.mutate(d=>{const c=d.chats.find(c=>c.id===id);c.title=clean;c.titleEdited=true;c.updatedAt=now();return c;});}
   archiveChat(id,archived){this.chat(id);if(typeof archived!=='boolean')throw Error('보관 상태는 true 또는 false여야 합니다.');return this.mutate(d=>{const c=d.chats.find(c=>c.id===id);c.archived=archived;c.updatedAt=now();const p=d.projects.find(p=>p.id===c.projectId);if(archived&&p.lastThreadId===id)p.lastThreadId=null;return c;});}
@@ -177,6 +199,10 @@ class ConversationStore {
     if (!validId(itemId) || (turnId !== undefined && !validId(turnId)) || typeof text !== 'string') return; this.chat(id);
     return this.mutate(d => { const c = d.chats.find(c => c.id === id); let m = c.messages.find(m => m.role === 'assistant' && m.itemId === itemId); if (!m) { m = { id: crypto.randomUUID(), itemId, role: 'assistant', text: '', createdAt: now(), status: 'streaming', ...(turnId ? { turnId } : {}) }; c.messages.push(m); } m.text = append ? m.text+text : text; if (m.text.length > 2000000) throw Error('응답 저장 크기 제한을 초과했습니다.'); m.status = completed ? 'completed' : 'streaming'; c.updatedAt = now(); return m; });
   }
+  reviewEvent(id,{itemId,turnId,phase,target='review',text}={}){
+    if(!validId(itemId)||(turnId!==undefined&&!validId(turnId))||!['entered','exited','failed'].includes(phase)||typeof target!=='string'||target.length>20000||typeof text!=='string'||text.length>2000000)return;
+    this.chat(id);return this.mutate(data=>{const chat=data.chats.find(c=>c.id===id);if(chat.messages.some(m=>m.role!=='user'&&m.itemId===itemId))return chat.messages.find(m=>m.itemId===itemId);const role=phase==='exited'?'assistant':'system',message={id:crypto.randomUUID(),itemId,role,text,createdAt:now(),status:'completed',reviewEvent:{type:'review',phase,target},...(turnId?{turnId}:{})};chat.messages.push(message);chat.updatedAt=now();return message;});
+  }
   tool(id, { itemId, turnId, text, toolMeta }) {
     if (!validId(itemId) || (turnId!==undefined&&!validId(turnId)) || typeof text !== 'string') return;
     if(toolMeta!==undefined)validateToolMeta(toolMeta,itemId);
@@ -196,7 +222,7 @@ class ConversationStore {
     });
   }
   finishTurn(id, status = 'completed') { this.chat(id); return this.mutate(d => { const c = d.chats.find(c => c.id === id); c.status = status === 'completed' ? 'idle' : status === 'interrupted' ? 'interrupted' : 'error'; c.updatedAt = now(); for (const m of c.messages) if (m.status === 'pending' || m.status === 'streaming') {if(m.toolMeta)interruptMessage(m);else m.status = status === 'completed' ? 'completed' : status === 'interrupted' ? 'interrupted' : 'error';} const p = d.projects.find(p => p.id === c.projectId); p.updatedAt = c.updatedAt; return c; }); }
-  interruptRunning() { const d = this.load(); if (!d.chats.some(c => c.status === 'running'||c.messages.some(m=>m.toolMeta?.status==='inProgress'))) return; return this.mutate(next => { for (const c of next.chats) if (c.status === 'running'||c.messages.some(m=>m.toolMeta?.status==='inProgress')) { c.status = 'interrupted'; c.updatedAt = now(); for (const m of c.messages) if (m.status === 'pending' || m.status === 'streaming') interruptMessage(m); } }); }
+  interruptRunning(owned) { const affected=c=>(!owned||owned.has(c.id))&&(c.status === 'running'||c.messages.some(m=>m.toolMeta?.status==='inProgress')); const d = this.load(); if (!d.chats.some(affected)) return; return this.mutate(next => { for (const c of next.chats) if (affected(c)) { c.status = 'interrupted'; c.updatedAt = now(); for (const m of c.messages) if (m.status === 'pending' || m.status === 'streaming') interruptMessage(m); } }); }
 }
 
 module.exports = { ConversationStore, canonicalProject };

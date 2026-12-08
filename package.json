@@ -1,6 +1,6 @@
 {
   "name": "mydex-local-desktop",
-  "version": "0.13.0",
+  "version": "0.17.1",
   "private": true,
   "description": "Independent local API desktop client using public Codex CLI components",
   "main": "src/desktop.cjs",

@@ -25,14 +25,15 @@
     deletionPanel:$('deletion-cleanup-panel'),deletionList:$('deletion-cleanup-list'),deleteHeading:$('chat-delete-title'),deleteDescription:$('chat-delete-description'),
     projectDeleteDialog:$('project-delete-dialog'),projectDeleteHeading:$('project-delete-title'),projectDeleteName:$('project-delete-name'),projectDeleteCount:$('project-delete-count'),projectDeleteDescription:$('project-delete-description'),projectDeleteStatus:$('project-delete-status'),projectDeleteCancel:$('project-delete-cancel'),projectDeleteConfirm:$('project-delete-confirm'),
     emptyProject:$('empty-add-project'),emptyTitle:$('empty-title'),emptyDescription:$('empty-description'),emptyExamples:$('empty-examples'),
+    historyActions:$('offline-history-actions'),historyNote:$('offline-history-note'),historyRelink:$('history-relink'),historyContinue:$('history-continue'),
   };
   const policy={key:null,loaded:false,contextReady:false,defaultMode:'ask',chat:null,defaultDirty:false,chatDirty:false,read:0,savingDefault:false,savingChat:false,chatSave:0};
   const bridge = window.mydex;
   const state = {
     loaded: false, saved: null, threadId: null, turnId: null, sending: false, running: false,
     operation: false, stopping: false, items: new Map(), approvals: new Map(), completedTurns: new Set(), lastAssistant: null,
-    projectId: null, projects: [], chats: [], resumeFailed: false, agentRunning: 0,
-    projectChats: new Map(), expandedProjects: new Set(), historyButtons: [], searchQuery: '', searchResults: null, historyEpoch: 0,
+    projectId: null, projects: [], chats: [], recentChats:[], historyRecord:null, historyOnly:false, explicitProjectSelection:false, resumeFailed: false, agentRunning: 0,
+    projectChats: new Map(), historyButtons: [], searchQuery: '', searchResults: null, historyEpoch: 0, reviewResults:new Map(),
     terminalRunning: false,
     lastTokenUsage: null,
     badgeStatus:{label:'로컬 대기',status:'idle',phase:'idle'},
@@ -143,15 +144,16 @@
     ui.tokenUsage.hidden=false;
   }
   function syncControls() {
+    announceProductContext();
     renderWorkBadge();
     const busy = state.running || state.sending || state.agentRunning > 0 || state.terminalRunning;
     const locked = !state.loaded || state.operation || busy || state.imageBusy;
     for (const control of [ui.baseUrl, ui.model, ui.apiKeyEnv, ui.timeoutMs, ui.contextWindow, ui.reasoningSupport,ui.workspaceButton, ui.save, ui.revert, ui.test, ui.models, ui.addProject]) control.disabled = locked;
     updateReasoningControls();
-    for (const button of state.historyButtons) button.disabled = locked;
-    ui.newChat.disabled = locked || !state.projectId;
+    for (const button of state.historyButtons) button.disabled = !state.loaded || state.operation || state.sending || state.imageBusy || state.terminalRunning;
+    ui.newChat.disabled = !state.loaded || state.operation || state.sending || state.imageBusy || state.terminalRunning || !state.projectId;
     if(ui.emptyProject)ui.emptyProject.disabled=locked;
-    ui.send.disabled = locked || !state.projectId || state.stopping || state.resumeFailed || (!ui.prompt.value.trim() && !state.images.length);
+    ui.send.disabled = locked || !state.projectId || state.historyOnly || state.stopping || state.resumeFailed || (!ui.prompt.value.trim() && !state.images.length);
     ui.stop.disabled = state.stopping || state.running&&state.progress?.phase==='stopping' || !(state.agentRunning > 0 || (state.running && state.threadId && state.turnId));
     const chatActive=state.sending||state.running||state.agentRunning>0||state.stopping;
     ui.send.hidden=chatActive;ui.stop.hidden=!chatActive;
@@ -307,7 +309,7 @@
     catch(error){if(request===state.progressCheck&&epoch===state.sendEpoch&&threadId===state.threadId&&turnId===state.turnId){state.progress={...(state.progress||{phase:'waiting'}),checkError:'unavailable'};renderProgress();}}
     finally{if(request===state.progressCheck){state.progressChecking=false;renderProgress();}}
   }
-  function policyContextKey(){return JSON.stringify([state.projectId,state.threadId,state.saved?.workspace||'']);}
+  function policyContextKey(){return JSON.stringify([state.projectId,state.historyOnly?null:state.threadId,state.historyOnly?null:state.saved?.workspace||'']);}
   function policyStatus(element,message,tone='neutral'){if(element){element.textContent=message;element.dataset.tone=tone;}}
   function updatePolicyControls(){
     if(!ui.policyDefault)return;
@@ -322,8 +324,9 @@
     const key=policyContextKey();if(key===policy.key)return false;
     policy.key=key;policy.read++;policy.contextReady=false;policy.chat=null;policy.chatDirty=false;policy.chatSave++;policy.savingChat=false;
     ui.policyChat.value='inherit';
-    ui.policyChatName.textContent=state.threadId?(state.chats.find(chat=>chat.id===state.threadId)?.title||'현재 채팅'):'대화를 시작하면 채팅별로 설정할 수 있습니다.';
-    policyStatus(ui.policyChatStatus,state.threadId?'현재 채팅의 정책을 확인하는 중입니다.':'현재 채팅이 없습니다. 기본 정책은 설정할 수 있습니다.');
+    const activeThread=state.historyOnly?null:state.threadId;
+    ui.policyChatName.textContent=activeThread?(state.chats.find(chat=>chat.id===activeThread)?.title||'현재 채팅'):'대화를 시작하면 채팅별로 설정할 수 있습니다.';
+    policyStatus(ui.policyChatStatus,activeThread?'현재 채팅의 정책을 확인하는 중입니다.':'현재 활성 채팅이 없습니다. 기본 정책은 설정할 수 있습니다.');
     updatePolicyControls();return true;
   }
   function permissionsContextChanged(){if(ui.policyDefault&&setPolicyContext())refreshPermissions();}
@@ -339,7 +342,7 @@
     if(!ui.policyDefault||!state.saved)return;
     setPolicyContext();
     if(discard){policy.defaultDirty=false;policy.chatDirty=false;}
-    const key=policy.key,threadId=state.threadId,request=++policy.read;
+    const key=policy.key,threadId=state.historyOnly?null:state.threadId,request=++policy.read;
     try{
       const result=await invoke('permissions:get',threadId?{threadId}:{});
       if(request!==policy.read||key!==policyContextKey())return;
@@ -413,7 +416,7 @@
   }
   function requestDeleteConversation(threadId=state.threadId,trigger=ui.deleteChat){
     if(deleteLocked()||ui.projectDeleteDialog?.open||!threadId)return;
-    const chat=[...state.projectChats.values()].flat().find(chat=>chat.id===threadId)||state.chats.find(chat=>chat.id===threadId);
+    const chat=[...state.projectChats.values()].flat().find(chat=>chat.id===threadId)||state.chats.find(chat=>chat.id===threadId)||state.recentChats.find(chat=>chat.id===threadId)||state.searchResults?.find(chat=>chat.id===threadId);
     if(!chat)return;
     state.deleteTarget={threadId,projectId:chat.projectId||state.projectId,title:chat.title||'새 대화',trigger};
     ui.deleteHeading.textContent='대화를 삭제할까요?';ui.deleteConfirm.textContent='대화 삭제';
@@ -471,7 +474,7 @@
     try{
       const result=await invoke('chats:delete',{threadId:target.threadId,confirmed:true});
       if(result?.deleted!==true||result.threadId!==target.threadId)throw Error('대화 삭제 결과를 확인하지 못했습니다. 목록을 다시 확인해 주세요.');
-      if(current){clearConversation();ui.prompt.value='';}
+      if(current){clearConversation();ui.prompt.value='';state.historyOnly=false;state.historyRecord=null;}
       const strings=value=>Array.isArray(value)?value.filter(value=>typeof value==='string'&&value.trim()).map(value=>value.slice(0,2000)):[];
       const warnings=strings(result.warnings),limitations=strings(result.cleanup?.limitations),retryable=result.cleanup?.retryable===true;
       if(warnings.length||retryable)state.deletionDetails.set(target.threadId,{title:target.title,projectId:result.projectId||target.projectId,warnings,limitations,retryable});else state.deletionDetails.delete(target.threadId);
@@ -515,13 +518,12 @@
   }
   async function confirmDeleteProject(){
     const target=state.projectDeleteTarget;if(!target||deleteLocked())return;
-    const current=!target.retry&&state.projectId===target.projectId;
+    const current=!target.retry&&(state.projectId===target.projectId||state.historyOnly&&state.historyRecord?.project?.id===target.projectId);
     state.operation=true;ui.projectDeleteStatus.textContent=target.retry?'프로젝트의 남은 정리를 확인하고 있습니다…':'프로젝트와 저장된 대화를 삭제하고 있습니다…';syncControls();
     try{
       const result=await invoke('projects:delete',{projectId:target.projectId,confirmed:true});
       if(result?.deleted!==true||result.projectId!==target.projectId)throw Error('프로젝트 삭제 결과를 확인하지 못했습니다. 목록을 다시 확인해 주세요.');
-      if(current){clearConversation();ui.prompt.value='';state.projectId=null;state.saved=normalizeSettings(await invoke('settings:get'));fillForm(state.saved);}
-      state.expandedProjects.delete(target.projectId);
+      if(current){clearConversation();ui.prompt.value='';state.projectId=null;state.historyOnly=false;state.historyRecord=null;state.saved=normalizeSettings(await invoke('settings:get'));fillForm(state.saved);}
       const strings=value=>Array.isArray(value)?value.filter(value=>typeof value==='string'&&value.trim()).map(value=>value.slice(0,2000)):[];
       const warnings=strings(result.warnings),limitations=strings(result.cleanup?.limitations),retryable=result.cleanup?.retryable===true;
       if(warnings.length||retryable)state.projectDeletionDetails.set(target.projectId,{name:target.name,warnings,limitations,retryable});else state.projectDeletionDetails.delete(target.projectId);
@@ -567,7 +569,7 @@
   function clearConversation() {
     resetImages();state.imageView++;state.followLatest=true;if(ui.latest)ui.latest.hidden=true;
     for (const element of [...ui.messages.children]) if (element !== ui.empty) element.remove();
-    ui.empty.hidden = false; state.items.clear(); state.lastAssistant = null;
+    ui.empty.hidden = false; state.items.clear(); state.reviewResults.clear();state.lastAssistant = null;
     state.turnErrors.clear();
     state.quickReasoning.request++;state.quickReasoning.pending=null;state.quickReasoning.saving=false;state.quickReasoning.message='';
     state.threadId = null; state.turnId = null; state.completedTurns.clear();
@@ -593,9 +595,12 @@
     try {
       const next = validateSettings(readForm());
       const changed = !sameSettings(next, state.saved);
-      const result = await invoke('settings:save', next);
-      state.saved = normalizeSettings(result); fillForm(state.saved);
-      if (changed) clearConversation();
+      const payload={...next,workspace:next.workspace||null};
+      if(next.workspace===(state.saved?.workspace||''))delete payload.workspace;
+      const result = await invoke('settings:save', payload);
+      const persisted=result&&Object.prototype.hasOwnProperty.call(result,'workspace')?result:{...state.saved,...result,workspace:next.workspace===(state.saved?.workspace||'')?(state.saved?.workspace||''):next.workspace};
+      state.saved = normalizeSettings(persisted); fillForm(state.saved);
+      if (changed&&!state.historyOnly) clearConversation();
       await refreshHistory();
       connectionStatus('연결 확인 전');
       settingsStatus('설정을 저장했습니다. 연결 테스트로 로컬 API를 확인하세요.', 'success');
@@ -605,56 +610,56 @@
   function renderHistory() {
     ui.projectList.replaceChildren(); ui.chatList.replaceChildren();
     state.historyButtons = [];state.deleteButtons=[];state.projectDeleteButtons=[];
-    ui.selectedChats.hidden = true;
+    ui.selectedChats.hidden = false;
     for (const project of state.projects) {
-      const chats = state.searchResults ? state.searchResults.filter(chat => chat.projectId === project.id) : state.projectChats.get(project.id) || [];
-      if (state.searchQuery && !chats.length) continue;
+      if(state.searchQuery&&!state.searchResults?.some(chat=>chat.projectId===project.id))continue;
       const group = document.createElement('div'); group.className = 'project-node'; group.dataset.projectId = project.id;
       const row = document.createElement('div'); row.className = 'project-row';
-      const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'project-toggle';
-      const expanded = state.searchQuery || state.expandedProjects.has(project.id);
-      toggle.textContent = ''; toggle.dataset.expanded = String(!!expanded); toggle.title = expanded ? '프로젝트 대화 접기' : '프로젝트 대화 펼치기';
-      toggle.ariaLabel = toggle.title; toggle.ariaExpanded = String(!!expanded);
-      toggle.addEventListener('click', () => { if (state.expandedProjects.has(project.id)) state.expandedProjects.delete(project.id); else state.expandedProjects.add(project.id); renderHistory(); });
       const button = document.createElement('button'); button.type = 'button'; button.className = 'project-select sidebar-item sidebar-row-focus';
       const label = document.createElement('span'); label.className = 'project-label'; label.textContent = project.name;
+      if(project.available===false){const offline=document.createElement('small');offline.className='project-offline-mark';offline.textContent='폴더 없음';label.append(offline);}
       button.append(label); button.title = project.path; button.dataset.selected = String(project.id === state.projectId);
+      button.disabled=project.available===false;
       button.addEventListener('click', () => selectProject(project.path)); state.historyButtons.push(button);
+      if(project.available===false){const relink=document.createElement('button');relink.type='button';relink.className='project-relink-row';relink.textContent='↗';relink.title='폴더 다시 연결';relink.ariaLabel=(project.name||'프로젝트')+' 폴더 다시 연결';relink.dataset.projectId=project.id;relink.addEventListener('click',()=>relinkProject(project.id,relink));row.append(button,relink);}
       const removeProject=document.createElement('button');removeProject.type='button';removeProject.className='project-delete-row';removeProject.textContent='×';removeProject.title='프로젝트 삭제';removeProject.ariaLabel=(project.name||'프로젝트')+' 프로젝트 삭제';removeProject.dataset.projectId=project.id;
       removeProject.addEventListener('click',()=>requestDeleteProject(project.id,removeProject));state.projectDeleteButtons.push(removeProject);
-      row.append(toggle, button,removeProject); group.append(row);
-      const children = document.createElement('div'); children.className = 'project-children'; children.hidden = !expanded;
-      const list = project.id === state.projectId ? ui.chatList : document.createElement('nav'); list.className = 'chat-list';
-      for (const chat of chats) {
-        const chatButton = document.createElement('button'); chatButton.type = 'button'; chatButton.className = 'history-button chat-button sidebar-item sidebar-row-focus';
-        chatButton.textContent = chat.title || '새 대화'; chatButton.dataset.pinned = String(!!chat.pinned); chatButton.dataset.status = chat.status || 'idle'; chatButton.title = `${chat.title || '새 대화'} · ${chat.updatedAt || ''}`;
-        chatButton.dataset.selected = String(chat.id === state.threadId); chatButton.dataset.archived = String(!!chat.archived); chatButton.dataset.threadId = chat.id;
-        const stamp = document.createElement('small'); stamp.textContent = chat.archived ? '보관됨' : chat.status === 'interrupted' ? '중단됨 · 이어서 질문 가능' : ['failed','error'].includes(chat.status) ? '오류 · 이어서 질문 가능' : chat.status === 'running' ? '작업 중 · 자동 저장' : '로컬 저장됨';
-        chatButton.append(stamp); chatButton.addEventListener('click', async () => { if (project.id !== state.projectId) await selectProject(project.path); if (state.projectId === project.id && state.threadId !== chat.id) await openConversation(chat.id); });
-        const chatRow=document.createElement('div');chatRow.className='chat-history-row';
-        const remove=document.createElement('button');remove.type='button';remove.className='chat-delete-row';remove.textContent='×';remove.title='대화 삭제';remove.ariaLabel=(chat.title||'새 대화')+' 대화 삭제';remove.dataset.threadId=chat.id;
-        remove.addEventListener('click',()=>requestDeleteConversation(chat.id,remove));state.deleteButtons.push(remove);
-        state.historyButtons.push(chatButton);chatRow.append(chatButton,remove);list.append(chatRow);
-      }
-      if (!chats.length) { const hint = document.createElement('p'); hint.className = 'field-help'; hint.textContent = '아직 대화가 없습니다.'; children.append(hint); }
-      children.append(list); group.append(children); ui.projectList.append(group);
+      if(project.available!==false)row.append(button,removeProject);
+      else row.append(removeProject);
+      group.append(row);ui.projectList.append(group);
     }
+    const history=state.searchResults||state.recentChats||[];
+    for(const chat of history){
+      const project=state.projects.find(p=>p.id===chat.projectId),offline=project?.available===false;
+      const chatButton=document.createElement('button');chatButton.type='button';chatButton.className='history-button chat-button sidebar-item sidebar-row-focus';
+      chatButton.textContent=chat.title||'새 대화';chatButton.dataset.pinned=String(!!chat.pinned);chatButton.dataset.status=chat.status||'idle';chatButton.dataset.selected=String(chat.id===state.threadId);chatButton.dataset.archived=String(!!chat.archived);chatButton.dataset.offline=String(offline);chatButton.dataset.threadId=chat.id;
+      chatButton.title=`${chat.title||'새 대화'} · ${chat.projectName||project?.name||'프로젝트'} · ${chat.updatedAt||''}`;
+      const stamp=document.createElement('small');stamp.textContent=[chat.pinned?'고정됨':'',chat.archived?'보관됨':'',offline?'폴더 다시 연결 필요':''].filter(Boolean).join(' · ')||chat.projectName||project?.name||'대화 기록';chatButton.append(stamp);
+      chatButton.addEventListener('click',()=>openHistoryChat(chat));
+      const chatRow=document.createElement('div');chatRow.className='chat-history-row';const remove=document.createElement('button');remove.type='button';remove.className='chat-delete-row';remove.textContent='×';remove.title='대화 삭제';remove.ariaLabel=(chat.title||'새 대화')+' 대화 삭제';remove.dataset.threadId=chat.id;remove.addEventListener('click',()=>requestDeleteConversation(chat.id,remove));state.deleteButtons.push(remove);state.historyButtons.push(chatButton);chatRow.append(chatButton,remove);ui.chatList.append(chatRow);
+    }
+    if(!history.length){const hint=document.createElement('p');hint.className='field-help';hint.textContent=state.searchQuery?'대화 기록이 없습니다.':state.projects.length?'아직 대화가 없습니다.':'폴더를 선택하면 대화를 시작할 수 있습니다.';ui.chatList.append(hint);}
     const project = state.projects.find(p => p.id === state.projectId);
     ui.projectName.textContent = project?.name || '프로젝트 미선택';
-    ui.chatCount.textContent = `${state.chats.length}개`;
-    ui.historyStatus.textContent = state.searchQuery ? `${state.searchResults?.length || 0}개 검색 결과` : !state.projects.length?'프로젝트 폴더를 추가해 시작하세요.':!project?'프로젝트를 선택하거나 새 폴더를 추가하세요.':state.chats.length ? '대화는 이 컴퓨터에 자동 저장됩니다.' : '이 프로젝트의 첫 대화를 시작하세요.';
+    ui.chatCount.textContent = `${history.length}개`;
+    ui.historyStatus.textContent = state.searchQuery ? `${state.searchResults?.length || 0}개 검색 결과` : !state.projects.length?'프로젝트 폴더를 추가해 시작하세요.':!project?'대화 기록을 선택하거나 프로젝트 폴더를 추가하세요.':state.chats.length ? '대화 기록은 폴더와 별도로 이 컴퓨터에 저장됩니다.' : '이 프로젝트의 첫 대화를 시작하세요.';
     if(ui.emptyProject)ui.emptyProject.hidden=!!project;
-    if(ui.emptyTitle)ui.emptyTitle.textContent=project?'무엇을 만들어 볼까요?':state.projects.length?'프로젝트를 선택하세요':'프로젝트를 추가하세요';
-    if(ui.emptyDescription)ui.emptyDescription.textContent=project?'프로젝트를 선택하고 로컬 모델과 작업을 시작하세요.':'폴더를 연결하면 이 컴퓨터에서 대화와 작업을 저장하고 이어서 사용할 수 있습니다.';
+    if(ui.emptyTitle)ui.emptyTitle.textContent=project?'무엇을 만들어 볼까요?':state.projects.length?'대화 기록을 선택하세요':'프로젝트 폴더를 추가하세요';
+    if(ui.emptyDescription)ui.emptyDescription.textContent=project?'프로젝트에서 새 대화를 시작하세요.':'저장한 대화를 열거나 폴더를 선택해 새 대화를 시작하세요.';
     if(ui.emptyExamples)ui.emptyExamples.hidden=!project;
     if(!project){ui.workspaceCaption.textContent='작업 폴더 미선택';ui.workspaceCaption.title='프로젝트 폴더를 선택하거나 추가하세요.';}
+    renderHistoryActions();
     syncControls();
   }
   async function refreshHistory() {
     const epoch = ++state.historyEpoch;
     const result = await invoke('projects:list');
     const projects = result.projects || [];
-    const lists = await Promise.all(projects.map(async project => [project.id, (await invoke('chats:list', {projectId:project.id, includeArchived:ui.archived.checked})).chats || []]));
+    const candidateProjectId=state.explicitProjectSelection&&!state.historyOnly?result.selectedProjectId:null;
+    const [lists,recent] = await Promise.all([
+      candidateProjectId?invoke('chats:list',{projectId:candidateProjectId,includeArchived:ui.archived.checked}).then(value=>[[candidateProjectId,value.chats||[]]]):[],
+      invoke('chats:recent',{includeArchived:ui.archived.checked}),
+    ]);
     const search = state.searchQuery ? await invoke('chats:search', {query:state.searchQuery}) : null;
     if (epoch !== state.historyEpoch) return result;
     const previousProject = state.projectId;
@@ -665,11 +670,11 @@
       state.pendingProjectDeletions=new Map((Array.isArray(result.pendingProjectDeletions)?result.pendingProjectDeletions:[]).filter(entry=>entry&&typeof entry.projectId==='string'&&entry.projectId).map(entry=>[entry.projectId,{projectId:entry.projectId}]));
       for(const [id,details]of state.projectDeletionDetails)if(details.retryable&&!state.pendingProjectDeletions.has(id))state.projectDeletionDetails.delete(id);
     }
-    renderDeletionCleanup();state.projectId = result.selectedProjectId || null; state.projectChats = new Map(lists);
+    renderDeletionCleanup();state.projectId = state.historyOnly?null:state.explicitProjectSelection?(result.selectedProjectId||null):null; state.projectChats = new Map(lists);state.recentChats=recent?.chats||[];
     if(previousProject!==state.projectId){resetImages();state.imageView++;}
-    if (state.projectId && previousProject !== state.projectId) state.expandedProjects.add(state.projectId);
     state.chats = state.projectChats.get(state.projectId) || [];
     state.searchResults = search ? (search.chats || []).filter(chat => ui.archived.checked || !chat.archived) : null;
+    if(state.historyOnly&&state.historyRecord){const summary=state.searchResults?.find(chat=>chat.id===state.threadId)||state.recentChats.find(chat=>chat.id===state.threadId);if(summary)state.historyRecord={...state.historyRecord,...summary,project:state.historyRecord.project};}
     renderHistory(); return result;
   }
   function renderCatalog(catalog) {
@@ -678,47 +683,98 @@
     ui.toolStatus.textContent = tools.length ? '현재 모델 요청에서 확인한 도구입니다. 코드 실행 도구의 내부 도구는 해당 도구에서 불러옵니다.' : '대화를 시작하면 현재 모델에 제공된 도구를 표시합니다.';
     const count = $('sidebar-tools-count'); if (count) count.textContent = tools.length ? String(tools.length) : '—';
   }
-  async function restoreConversation(threadId) {
-    const result = await invoke('chat:resume', {threadId});
+  async function restoreConversation(threadId, historyOnly=false) {
+    const result = await invoke(historyOnly?'chats:get':'chat:resume', {threadId});
     const conversation = result.conversation;
     if (!conversation || conversation.id !== threadId) throw new Error('저장된 대화 정보를 받지 못했습니다.');
     // Do not replace the current view until the native resume succeeded.
-    clearConversation(); state.threadId = threadId;
+    const summary=historyOnly?(state.recentChats.find(chat=>chat.id===threadId)||state.searchResults?.find(chat=>chat.id===threadId)||{}):null;
+    clearConversation(); state.threadId = threadId;state.historyOnly=historyOnly;state.historyRecord=historyOnly?{...summary,...conversation,project:result.project}:null;if(historyOnly)state.projectId=null;
     for (const message of conversation.messages || []) {
       const role = ['user','assistant','tool','system'].includes(message.role) ? message.role : 'system';
       const label = role === 'user' ? '나' : role === 'assistant' ? 'Mydex' : role === 'tool' ? '저장된 도구 작업' : '작업 기록';
       const meta=role==='tool'?savedMcpMeta(message.toolMeta):null;
       if(meta)renderTool({...meta,turnId:message.turnId,historyText:message.text||''},true);
       else if(role==='tool'&&typeof message.text==='string'&&message.text.startsWith('mcpToolCall\n'))renderLegacyMcpHistory(message.text);
-      else {const rendered=addMessage(role,label,message.text || '');if(role==='user')renderMessageImages(rendered,message.attachments,true);}
+      else {const rendered=addMessage(role,message.reviewEvent?(message.reviewEvent.phase==='exited'?'코드 리뷰 결과':'코드 리뷰'):label,message.text || '',message.reviewEvent?'review:'+message.itemId:null);if(role==='user')renderMessageImages(rendered,message.attachments,true);if(message.reviewEvent?.phase==='exited'&&window.MydexMarkdown)window.MydexMarkdown.render(rendered.body,message.text||'');if(message.reviewEvent?.phase==='exited'&&message.turnId)state.reviewResults.set(threadId+':'+message.turnId,message.text||'');}
     }
     ui.chatTitle.textContent = conversation.title || '저장된 대화';
-    state.saved = normalizeSettings(await invoke('settings:get')); fillForm(state.saved);
+    if(!historyOnly){state.saved = normalizeSettings(await invoke('settings:get')); fillForm(state.saved);}
     connectionStatus(conversation.status==='interrupted'?'이전 작업 중단':['error','failed'].includes(conversation.status)?'이전 작업 오류':'로컬 대기', ['error','failed'].includes(conversation.status)?'error':'idle',conversation.status==='interrupted'?'interrupted':['error','failed'].includes(conversation.status)?'failed':'idle');
-    conversationStatus(conversation.status === 'interrupted' ? '이전 작업이 중단되었습니다. 자동 재실행하지 않습니다. 이어서 요청할 수 있습니다.' : '저장된 대화를 복원했습니다. 이어서 질문할 수 있습니다.');
+    conversationStatus(historyOnly?'저장된 대화를 읽고 있습니다. 프로젝트 폴더를 연결하면 이어서 작업할 수 있습니다.':conversation.status === 'interrupted' ? '이전 작업이 중단되었습니다. 자동 재실행하지 않습니다. 이어서 요청할 수 있습니다.' : '저장된 대화를 복원했습니다. 이어서 질문할 수 있습니다.');
+    if(!historyOnly&&result.progress?.active){state.progressGeneration=result.progress.generation;state.progressRevision=-1;state.running=true;state.turnId=result.progress.turnId;state.progress=result.progress;state.workStartedAt=Date.parse(result.progress.startedAt)||Date.now();connectionStatus('로컬 작업 중','running','running');}
+    if(!historyOnly)for(const card of result.pendingCards??[])onEvent(card);
     await refreshHistory(); ui.prompt.focus();
   }
+  function renderHistoryActions(){
+    if(!ui.historyActions)return;const record=state.historyRecord,project=record?.project;
+    ui.historyActions.hidden=!state.historyOnly||!record;
+    if(!record)return;
+    const offline=project?.available===false;ui.historyNote.textContent=offline?`이 대화의 폴더를 찾을 수 없습니다 · ${project.path||''}`:`${project?.name||'프로젝트'} · 저장된 대화`;
+    ui.historyRelink.hidden=!offline;ui.historyRelink.disabled=state.operation;
+    ui.historyContinue.hidden=offline;ui.historyContinue.disabled=state.operation||!project?.path;
+    ui.workspaceCaption.textContent=offline?'폴더 연결 필요':project?.name||'저장된 대화';ui.workspaceCaption.title=project?.path||'';
+  }
+  function updateHistoryMetadata(threadId,patch={}){
+    if(!state.historyOnly||state.historyRecord?.id!==threadId)return false;
+    state.historyRecord={...state.historyRecord,...patch};if(typeof patch.title==='string')ui.chatTitle.textContent=patch.title||'저장된 대화';
+    renderHistory();return true;
+  }
+  async function openHistoryChat(chat){
+    if(ui.projectDeleteDialog?.open||state.sending||state.terminalRunning||state.operation||state.imageBusy)return;
+    state.operation=true;syncControls();try{saveDraft();await restoreConversation(chat.id,true);restoreDraft();renderHistoryActions();}
+    catch(error){conversationStatus('대화 기록을 열지 못했습니다: '+messageOf(error),'error');}
+    finally{state.operation=false;renderHistoryActions();syncControls();}
+  }
+  async function relinkProject(projectId,trigger){
+    if(state.operation||state.sending||state.terminalRunning||state.imageBusy)return;
+    state.operation=true;syncControls();renderHistoryActions();try{
+      const result=await invoke('projects:relink',{projectId});if(result?.canceled)return;
+      if(result?.projectId!==projectId||result.available!==true)throw Error('연결된 폴더 정보를 확인하지 못했습니다.');
+      const project=state.projects.find(item=>item.id===projectId);if(project)Object.assign(project,result);
+      if(state.historyRecord?.project?.id===projectId)state.historyRecord.project={...state.historyRecord.project,...result};
+      await refreshHistory();renderHistoryActions();
+    }catch(error){conversationStatus('폴더를 다시 연결하지 못했습니다: '+messageOf(error),'error');}
+    finally{state.operation=false;renderHistoryActions();syncControls();if(trigger?.isConnected)trigger.focus();}
+  }
+  async function continueHistoryChat(){
+    const record=state.historyRecord,project=record?.project;if(!state.historyOnly||!record||project?.available===false||!project?.path||state.operation)return;
+    try{requireSavedSettings();}catch(error){settingsStatus(messageOf(error),'warning');openSettings();return;}
+    state.operation=true;syncControls();try{saveDraft();await invoke('projects:select',{path:project.path});state.explicitProjectSelection=true;state.projectId=project.id;state.historyOnly=false;state.historyRecord=null;await restoreConversation(record.id);restoreDraft();}
+    catch(error){state.historyOnly=true;state.projectId=null;state.historyRecord={...record,project};conversationStatus('대화를 이어서 열지 못했습니다: '+messageOf(error),'error');}
+    finally{state.operation=false;renderHistory();syncControls();}
+  }
+  const promptDrafts=new Map();
+  function draftKey(){return state.threadId || (state.projectId?'new:'+state.projectId:null);}
+  function saveDraft(){
+    const key=draftKey();
+    if(key){if(ui.prompt.value)promptDrafts.set(key,ui.prompt.value);else promptDrafts.delete(key);}
+  }
+  function restoreDraft(){ui.prompt.value=promptDrafts.get(draftKey())||'';}
   async function openConversation(threadId) {
-    if (ui.projectDeleteDialog?.open || state.running || state.sending || state.agentRunning > 0 || state.terminalRunning || state.operation || state.imageBusy) return;
+    if (ui.projectDeleteDialog?.open || state.sending || state.terminalRunning || state.operation || state.imageBusy) return;
     try { requireSavedSettings(); } catch(error) { settingsStatus(messageOf(error),'warning'); openSettings(); return; }
     state.operation = true; syncControls();
-    try { await restoreConversation(threadId); }
+    try { saveDraft();await restoreConversation(threadId);restoreDraft(); }
     catch(error) { connectionStatus('대화 재개 실패','error');conversationStatus('대화를 재개하지 못했습니다: '+messageOf(error),'error'); }
     finally { state.operation = false; syncControls(); }
   }
   async function selectProject(projectPath) {
-    if (ui.projectDeleteDialog?.open || state.running || state.sending || state.agentRunning > 0 || state.terminalRunning || state.operation || state.imageBusy) return;
+    if (ui.projectDeleteDialog?.open || state.sending || state.terminalRunning || state.operation || state.imageBusy) return;
     if (state.saved?.workspace !== projectPath && window.MydexWorkbench?.canSwitchContext && !window.MydexWorkbench.canSwitchContext()) return;
     try { requireSavedSettings(); } catch(error) { settingsStatus(messageOf(error),'warning'); openSettings(); return; }
     state.operation = true; syncControls();
     try {
+      saveDraft();
       await invoke('projects:select', {path:projectPath});
+      state.explicitProjectSelection=true;state.historyOnly=false;state.historyRecord=null;
       state.saved = normalizeSettings(await invoke('settings:get')); fillForm(state.saved); clearConversation();
       const selection = await refreshHistory();
       if (selection.selectedThreadId) {
         try { await restoreConversation(selection.selectedThreadId); }
         catch(error) { state.resumeFailed = true;connectionStatus('대화 재개 실패','error'); conversationStatus('선택한 프로젝트의 대화를 재개하지 못했습니다: '+messageOf(error)+' 새 대화로 시작할 수 있습니다.','error'); }
       }
+      restoreDraft();
     } catch(error) { conversationStatus(messageOf(error),'error'); }
     finally { state.operation = false; syncControls(); }
   }
@@ -731,9 +787,9 @@
     if (chosen?.path) await selectProject(chosen.path);
   }
   async function newConversation() {
-    if (!state.projectId || ui.projectDeleteDialog?.open || state.running || state.sending || state.agentRunning > 0 || state.terminalRunning || state.operation || state.imageBusy) return;
+    if (!state.projectId || ui.projectDeleteDialog?.open || state.sending || state.terminalRunning || state.operation || state.imageBusy) return;
     state.operation = true; syncControls();
-    try { await invoke('chat:deselect'); clearConversation(); await refreshHistory(); ui.prompt.focus(); }
+    try { saveDraft();await invoke('chat:deselect'); clearConversation(); await refreshHistory(); restoreDraft();ui.prompt.focus(); }
     catch(error) { conversationStatus(messageOf(error),'error'); }
     finally { state.operation = false; syncControls(); }
   }
@@ -802,6 +858,7 @@
       if (!state.threadId) {
         const created = await invoke('chat:start', {projectId:state.projectId});
         if(epoch!==state.sendEpoch)return;
+        promptDrafts.delete(draftKey());
         state.threadId = created?.thread?.id || created?.threadId;
         if (!state.threadId) throw new Error('대화 ID를 받지 못했습니다.');
       }
@@ -1025,8 +1082,12 @@
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = params.item || {}; const done = method === 'item/completed';
       if(params.turnId&&state.turnId&&params.turnId!==state.turnId||params.turnId&&state.completedTurns.has(params.turnId))return;
-      if (item.type === 'agentMessage') {
-        const full=getTextContent(item);if(full)localProgress('responding');
+      if(done&&(item.type==='enteredReviewMode'||item.type==='exitedReviewMode')){
+        const exited=item.type==='exitedReviewMode',key='review:'+String(item.id||params.itemId||'review');
+        if(exited){const result=typeof item.review==='string'?item.review:'';state.reviewResults.set(state.threadId+':'+(params.turnId||state.turnId||''),result);const rendered=addMessage('assistant','코드 리뷰 결과',result,key);rendered.body.textContent=result;if(window.MydexMarkdown)window.MydexMarkdown.render(rendered.body,result);rendered.article.dataset.pending='false';scrollToLatest();}
+        else {const rendered=addMessage('system','코드 리뷰','코드 리뷰 시작 · '+(typeof item.review==='string'?item.review:'선택한 범위'),key);rendered.article.dataset.pending='false';scrollToLatest();}
+      } else if (item.type === 'agentMessage') {
+        const full=getTextContent(item);if(item.phase==null&&state.reviewResults.get(state.threadId+':'+(params.turnId||''))===full)return;if(full)localProgress('responding');
         const rendered = assistantItem(item.id, done);
         if (full) { rendered.text = full; rendered.body.textContent = full; }
         rendered.article.dataset.pending = done ? 'false' : 'true'; scrollToLatest();
@@ -1131,10 +1192,12 @@
   }
   function onEvent(event) {
     if (!event || typeof event !== 'object') return;
+    if(event.type==='ide-message'&&event.threadId===state.threadId){restoreConversation(state.threadId).catch(e=>conversationStatus(messageOf(e),'error'));return;}
+    if(event.type==='memory-status'&&event.threadId===state.threadId){if(typeof CustomEvent==='function')window.dispatchEvent(new CustomEvent('mydex-flow-refresh'));return;}
     if (event.type === 'notification') onNotification(event.method, event.params);
     else if(event.type==='turn-progress')applyProgress(event);
     else if(event.type==='permissions-changed')refreshPermissions();
-    else if (event.type === 'history-changed') refreshHistory().catch(error => { ui.historyStatus.textContent = messageOf(error); });
+    else if (event.type === 'history-changed' || event.type==='background-activity') refreshHistory().catch(error => { ui.historyStatus.textContent = messageOf(error); });
     else if (event.type === 'tool-catalog') renderCatalog(event);
     else if (event.type === 'tool-diagnostic') {
       if(event.action==='normalized')conversationStatus('로컬 모델의 도구 인수 형식을 조정했습니다.');
@@ -1180,6 +1243,16 @@
     state.followLatest=!Number.isFinite(scrollHeight-clientHeight-scrollTop)||scrollHeight-clientHeight-scrollTop<=96;
     if(ui.latest)ui.latest.hidden=state.followLatest;
   });
+  if(typeof ResizeObserver==='function'){
+    let composerResizePending=false;
+    const composerResizeObserver=new ResizeObserver(()=>{
+      if(composerResizePending)return;
+      const keepLatest=()=>{composerResizePending=false;if(state.followLatest)scrollToLatest();};
+      if(typeof requestAnimationFrame==='function'){composerResizePending=true;requestAnimationFrame(keepLatest);}
+      else keepLatest();
+    });
+    composerResizeObserver.observe(ui.chatForm);
+  }
   ui.latest?.addEventListener('click',()=>scrollToLatest(true));
   ui.deleteChat?.addEventListener('click',()=>requestDeleteConversation());
   ui.deleteCancel?.addEventListener('click',closeDeleteDialog);
@@ -1189,6 +1262,8 @@
   ui.projectDeleteDialog?.addEventListener('cancel',event=>{event.preventDefault();closeProjectDeleteDialog();});
   ui.projectDeleteConfirm?.addEventListener('click',confirmDeleteProject);
   ui.emptyProject?.addEventListener('click',addProject);
+  ui.historyRelink?.addEventListener('click',()=>{const projectId=state.historyRecord?.project?.id;if(projectId)relinkProject(projectId,ui.historyRelink);});
+  ui.historyContinue?.addEventListener('click',continueHistoryChat);
   ui.compactStop?.addEventListener('click',stopTurn);
   ui.stop.addEventListener('click', stopTurn);
   ui.progressRefresh?.addEventListener('click',refreshTurnStatus);
@@ -1213,21 +1288,43 @@
     window.addEventListener('beforeunload', () => { state.destroyed=true;if(state.progressTimer)clearTimeout(state.progressTimer);state.progressTimer=null;state.progressCheck++;if (typeof unsubscribe === 'function') unsubscribe(); }, { once: true });
     try {
       state.saved = normalizeSettings(await invoke('settings:get')); fillForm(state.saved); state.operation = true;
-      const selection = await refreshHistory();
+      await refreshHistory();
       renderCatalog(await invoke('tools:list'));
-      if (selection.selectedThreadId) {
-        try { await restoreConversation(selection.selectedThreadId); }
-        catch(error) { state.resumeFailed = true;connectionStatus('대화 재개 실패','error'); conversationStatus('이전 대화를 재개하지 못했습니다: '+messageOf(error)+' 새 대화로 시작할 수 있습니다.','error'); }
-      }
-      else conversationStatus(!state.projectId?'프로젝트를 선택하거나 폴더를 추가한 뒤 작업을 시작하세요.':state.saved.model ? '저장된 로컬 모델로 새 대화를 시작하세요. 대화는 자동 저장됩니다.' : '로컬 API와 모델을 설정한 후 작업을 시작하세요.');
-      state.loaded = true; if (!state.saved.model) openSettings();
+      conversationStatus(state.projects.length?'대화 기록에서 저장한 대화를 열거나 프로젝트 폴더를 선택하세요.':'프로젝트 폴더를 추가해 시작하세요.');
+      state.loaded = true;
       settingsStatus(state.saved.model ? '설정을 불러왔습니다. 연결 테스트 후 작업을 시작할 수 있습니다.' : '로컬 API 주소와 모델 ID를 설정하세요.');
     } catch (error) { settingsStatus(messageOf(error), 'error'); conversationStatus('설정을 불러오지 못했습니다. 앱을 다시 실행하세요.', 'error'); }
     finally { state.operation = false; syncControls(); }
   }
+  let lastProductContext='';
+  function announceProductContext(){
+    if(!window.MydexProduct || typeof CustomEvent!=='function')return;
+    const detail={threadId:state.historyOnly?null:state.threadId,projectId:state.projectId,workspace:state.historyOnly?null:state.saved?.workspace,running:state.historyOnly?false:state.running,turnId:state.historyOnly?null:state.turnId};
+    const key=JSON.stringify(detail);
+    if(key!==lastProductContext){lastProductContext=key;window.dispatchEvent(new CustomEvent('mydex-context',{detail}));}
+  }
+  const productHistorySafeMethods=new Set(['settings:get','projects:list','chats:list','chats:recent','chats:search','chats:get','tools:list']);
+  const productInvoke=(method,params)=>state.historyOnly&&!productHistorySafeMethods.has(method)?Promise.reject(Error('저장된 대화 보기에서는 프로젝트 작업을 실행할 수 없습니다. 폴더를 연결하고 이어서 작업하세요.')):invoke(method,params);
+  const productOpenChat=threadId=>state.historyOnly?Promise.reject(Error('저장된 대화를 읽는 중입니다. 폴더를 연결하고 이어서 작업하세요.')):openConversation(threadId);
+  const productSelectWorkspace=projectPath=>state.historyOnly?Promise.reject(Error('저장된 대화를 읽는 중입니다. 프로젝트를 선택한 뒤 작업을 시작하세요.')):selectProject(projectPath);
+  const localSelectProject=projectPath=>state.historyOnly?Promise.reject(Error('저장된 대화를 읽는 중입니다. 폴더를 연결하거나 새 프로젝트를 선택해 작업을 시작하세요.')):selectProject(projectPath);
+  window.MydexProduct=Object.freeze({
+    getThreadId:()=>state.historyOnly?null:state.threadId,getProjectId:()=>state.projectId,getWorkspace:()=>state.historyOnly?null:state.saved?.workspace,
+    getRunning:()=>state.historyOnly?false:state.running,getTurnId:()=>state.historyOnly?null:state.turnId,refresh:refreshHistory,openChat:productOpenChat,
+    selectWorkspace:productSelectWorkspace,invoke:productInvoke,setPrompt:value=>{if(state.historyOnly)return;ui.prompt.value=value;syncControls();ui.prompt.focus();},
+    getPrompt:()=>ui.prompt.value,notify:conversationStatus,
+    ensureChat:async()=>{
+      if(state.historyOnly)throw Error('저장된 대화를 읽는 중입니다. 폴더를 연결하고 이어서 작업하세요.');
+      if(state.threadId)return state.threadId;
+      if(state.operation||state.sending||!state.projectId)throw Error('프로젝트를 선택하고 현재 요청이 접수될 때까지 기다리세요.');
+      requireSavedSettings();state.operation=true;syncControls();
+      try{const result=await invoke('chat:start',{projectId:state.projectId});promptDrafts.delete(draftKey());state.threadId=result.thread.id;
+        await refreshHistory();return state.threadId;}finally{state.operation=false;syncControls();}
+    }
+  });
   window.MydexLocal = Object.freeze({
-    context: () => ({loaded:state.loaded,busy:state.running || state.sending || state.operation || state.agentRunning > 0 || state.terminalRunning || state.imageBusy,threadId:state.threadId,projectId:state.projectId,projects:state.projects,chats:state.chats,settings:state.saved,dirty:dirty(),imageDraft:state.images.length>0,imageBusy:state.imageBusy,currentChat:state.chats.find(chat=>chat.id===state.threadId)}),
-    refreshHistory, openConversation, newConversation, selectProject, openSettings,refreshPermissions,requestDeleteConversation,requestDeleteProject,syncDeleteControls,
+    context: () => ({loaded:state.loaded,busy:state.running || state.sending || state.operation || state.agentRunning > 0 || state.terminalRunning || state.imageBusy,threadId:state.historyOnly?null:state.threadId,historyThreadId:state.historyOnly?state.threadId:null,historyPreview:state.historyOnly,historyChat:state.historyOnly&&state.historyRecord?{id:state.historyRecord.id,title:state.historyRecord.title,pinned:!!state.historyRecord.pinned,archived:!!state.historyRecord.archived,status:state.historyRecord.status,updatedAt:state.historyRecord.updatedAt,projectId:state.historyRecord.project?.id||state.historyRecord.projectId}:null,projectId:state.projectId,projects:state.projects,chats:state.chats,settings:state.saved,dirty:dirty(),imageDraft:state.images.length>0,imageBusy:state.imageBusy,currentChat:state.historyOnly?null:state.chats.find(chat=>chat.id===state.threadId)}),
+    refreshHistory, updateHistoryMetadata, openConversation:productOpenChat, newConversation, selectProject:localSelectProject, openSettings,refreshPermissions,requestDeleteConversation,requestDeleteProject,syncDeleteControls,
     notify:conversationStatus,
     registerRequest:(id,card)=>{state.approvals.set(id,card);ui.approvals.hidden=false;renderWorkBadge();},
     resolveRequest:(id)=>{state.approvals.delete(id);ui.approvals.hidden=state.approvals.size===0;renderWorkBadge();},

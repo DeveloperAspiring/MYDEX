@@ -3,11 +3,12 @@ const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {execFile}=require('node:child_process');
+const {nativeOriginList}=require('./web-tools.cjs');
 const {atomicWrite}=require('./settings.cjs');
 const {protectedRoots}=require('./workspace-services.cjs');
 const {VISUAL_BROWSER_ACTIONS}=require('./browser-visual-result.cjs');
 const WEB_TOOLS=['web_search','web_fetch','browser_open','browser_read','browser_click','browser_fill','browser_close','browser_upload','browser_session_clear','browser_tabs',...VISUAL_BROWSER_ACTIONS];
-const DEFAULT_WEB={enabled:false,browserEnabled:true,provider:'auto',browserPath:'',searxngUrl:'',allowBrowserWrites:false,allowedWriteOrigins:[],persistSession:false,headless:true};
+const DEFAULT_WEB={enabled:false,browserEnabled:true,provider:'auto',browserPath:'',searxngUrl:'',allowBrowserWrites:false,allowedWriteOrigins:[],devOrigins:[],realtimeOrigins:[],allowDownloads:false,popupOrigins:[],persistSession:false,headless:true};
 function validateWeb(input,{checkBrowser=true}={}){
   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!Object.hasOwn(DEFAULT_WEB,k)&&k!=='documentCollections'))throw Error('웹 설정 형식이 올바르지 않습니다.');
   const value={...DEFAULT_WEB,...input};
@@ -20,6 +21,12 @@ function validateWeb(input,{checkBrowser=true}={}){
   for(const field of ['allowBrowserWrites','persistSession','headless'])if(typeof value[field]!=='boolean')throw Error('브라우저 쓰기·세션 보관·창 표시 설정을 확인하세요.');
   if(!Array.isArray(value.allowedWriteOrigins)||value.allowedWriteOrigins.length>32)throw Error('쓰기 허용 사이트는 최대32개까지 입력하세요.');
   value.allowedWriteOrigins=[...new Set(value.allowedWriteOrigins.map(origin=>{if(typeof origin!=='string'||origin.length>2048)throw Error('쓰기 허용 사이트 주소를 확인하세요.');let url;try{url=new URL(origin);}catch{throw Error('쓰기 허용 사이트는 http(s)://호스트:포트 형식으로 입력하세요.');}if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.search||url.hash||url.pathname!=='/'||url.hostname.includes('*'))throw Error('쓰기 허용 사이트에는 계정·경로·와일드카드를 넣을 수 없습니다.');return url.origin;}))];
+  if(typeof value.allowDownloads!=='boolean')throw Error('다운로드 허용 여부를 확인하세요.');
+  const labels = {popupOrigins:'팝업', devOrigins:'개발 서버', realtimeOrigins:'WebSocket'};
+  for (const [field, label] of Object.entries(labels)) {
+    try { value[field] = nativeOriginList(field, value[field]); }
+    catch { throw Error(label + ' 주소의 호스트·포트와 프로토콜을 확인하세요.'); }
+  }
   if(typeof value.browserPath!=='string'||typeof value.searxngUrl!=='string')throw Error('브라우저 경로와 검색 주소를 확인하세요.');
   value.browserPath=value.browserPath.trim();value.searxngUrl=value.searxngUrl.trim();
   if(value.browserPath){
@@ -78,7 +85,7 @@ class WebIntegration{
     const value=this.status(workspace);
     this.assertSessionLocation(value,workspace);
     if(!value.runtimeAvailable)throw Error('웹 도구 런타임이 없어 시작하지 않았습니다.');
-    const config={enabled:true,browserEnabled:value.browserEnabled,provider:value.provider,searxngUrl:value.searxngUrl,executablePath:value.browserPath,runtimeModules:path.join(this.runtimeRoot,'node_modules'),timeoutMs:25000,maxChars:18000,allowLocalOrigins:this.allowLocalOrigins,workspace:this.project(workspace),allowBrowserWrites:value.allowBrowserWrites,allowedWriteOrigins:value.allowedWriteOrigins,persistSession:value.persistSession,headless:value.headless,sessionFile:this.sessionFile(workspace),protectedUploadRoots:protectedRoots()};
+    const config={enabled:true,browserEnabled:value.browserEnabled,provider:value.provider,searxngUrl:value.searxngUrl,executablePath:value.browserPath,runtimeModules:path.join(this.runtimeRoot,'node_modules'),timeoutMs:25000,maxChars:18000,allowLocalOrigins:this.allowLocalOrigins,devOrigins:value.devOrigins,realtimeOrigins:value.realtimeOrigins,allowDownloads:value.allowDownloads,popupOrigins:value.popupOrigins,workspace:this.project(workspace),allowBrowserWrites:value.allowBrowserWrites,allowedWriteOrigins:value.allowedWriteOrigins,persistSession:value.persistSession,headless:value.headless,sessionFile:this.sessionFile(workspace),protectedUploadRoots:[...protectedRoots(),this.dataRoot]};
     if(value.provider==='docs'){config.documentRoot=path.join(this.dataRoot,'documents');config.documentCollections=value.documentCollections;}
     return {...config,browserEnabled:true};
   }

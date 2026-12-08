@@ -28,3 +28,23 @@ test('project cancellation terminates established tunnels and queued DNS checks'
  const port=await listen(t,net.createServer(()=>{})),{proxy,policy}=await setup(t,['https://127.0.0.1:'+port]),r=await connect(proxy,'127.0.0.1:'+port);assert.equal(r.status,200);const closed=new Promise(resolve=>r.socket.once('close',resolve));policy.lifecycle.abort();await closed;await proxy.close();assert.equal(proxy.snapshot().activeSockets,0);
 });
 test('each new tunnel revalidates DNS instead of reusing an earlier public resolution',async t=>{const dns=require('node:dns').promises,original=dns.lookup;let lookups=0;dns.lookup=async(host,options)=>host==='rebind.invalid'?[{address:++lookups===1?'93.184.216.34':'127.0.0.1',family:4}]:original(host,options);t.after(()=>{dns.lookup=original;});const {proxy,policy}=await setup(t);await policy.checkedUrl('https://rebind.invalid/');const result=await connect(proxy,'rebind.invalid:443');assert.equal(result.status,403);result.socket.destroy();assert.equal(lookups,2);assert.equal(proxy.snapshot().connections,0);});
+
+test('the proxy requires a current request grant for a development HTTP endpoint or WebSocket tunnel', async t => {
+  const port = await listen(t, http.createServer((_req, res) => res.end('owned')));
+  const origin = 'http://127.0.0.1:' + port;
+  const {proxy, policy} = await setup(t);
+  policy.config.devOrigins = [origin];
+  const url = new URL('/fixture', origin);
+  assert.equal((await request(proxy, url.href)).status, 403);
+
+  proxy.authorizeDevRequest(1, url, 'GET', () => true);
+  assert.equal((await request(proxy, url.href, {method: 'HEAD'})).status, 403);
+  assert.equal((await request(proxy, url.href)).body.toString(), 'owned');
+  assert.equal((await request(proxy, url.href)).status, 403);
+
+  proxy.authorizeDevRequest(2, new URL('ws://' + url.host), 'GET', () => false);
+  const stale = await connect(proxy, url.host);
+  assert.equal(stale.status, 403);
+  stale.socket.destroy();
+  assert.equal(proxy.snapshot().connections, 1);
+});

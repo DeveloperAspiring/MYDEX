@@ -14,19 +14,32 @@ const {ApprovalPolicyStore,eligibleExecution}=require('./approval-policy.cjs');
 const {ChatAttachments}=require('./chat-attachments.cjs');
 
 class Controller extends EventEmitter {
-  constructor({dataRoot,defaultWorkspace,enginePath,pickWorkspace,pickImages,saveExport,setAppearance,webOptions={},EngineClass=Engine}){
-    super();this.dataRoot=dataRoot;this.enginePath=enginePath;this.pickWorkspace=pickWorkspace;this.setAppearance=setAppearance;
-    this.store=new SettingsStore(dataRoot,defaultWorkspace);this.EngineClass=EngineClass;
+  constructor({dataRoot,defaultWorkspace,enginePath,pickWorkspace,pickImages,saveExport,setAppearance,webOptions={},EngineClass=Engine,historyLanding=false}){
+    super();this.dataRoot=dataRoot;this.enginePath=enginePath;this.pickWorkspace=pickWorkspace;this.setAppearance=setAppearance;this.historyLanding=historyLanding===true;
+    this.store=new SettingsStore(dataRoot,this.historyLanding?null:defaultWorkspace,{emptyWorkspace:this.historyLanding});this.workspaceBound=!this.historyLanding;this.EngineClass=EngineClass;
     this.attachments=new ChatAttachments(dataRoot);this.pickImages=pickImages;this.attachmentsPending=false;
     this.web=new WebIntegration({dataRoot,enginePath,...webOptions});
-    this.threads=new Set();this.completedTurns=new Set();this.activeTurn=null;this.turnPending=false;this.threadPending=false;this.stopping=false;this.generation=0;this.cleanup=Promise.resolve();
+    this.threads=new Set();this.completedTurns=new Set();this.turnRoots=new Map();this.reviewResults=new Map();this.reviewScopes=new Map();this.activeTurn=null;this.turnPending=false;this.threadPending=false;this.stopping=false;this.generation=0;this.cleanup=Promise.resolve();
     this.conversations=new ConversationStore(dataRoot);this.pendingAssistant=new Map();this.historyTimer=null;this.historyFailure=null;this.offeredTools=[];
     this.features=new AppFeatures(this,{saveExport});
     this.permissions=new ApprovalPolicyStore(dataRoot);this.permissionPending=new Map();this.permissionRequests=new Map();this.permissionNonce=crypto.randomBytes(12).toString('hex');this.permissionSequence=0;this.permissionResolved=new Set();this.permissionLineage=new Map();this.trustedWebEngine=null;this.permissionFailure=null;
+    this.terminals=new (require('./interactive-terminal.cjs').InteractiveTerminals)(this);
     this.turnProgress=new Map();this.progressRevision=0;this.statusQueries=new Map();
   }
+  get flow(){return this.conversationFlow ??= new (require('./conversation-flow.cjs').ConversationFlow)(this);}
+  get development(){return this.projectDevelopment ??= new (require('./project-development.cjs').ProjectDevelopment)(this,{terminalRun:(...args)=>this.terminals.runCommand(...args)});}
   turnKey(threadId,turnId){return threadId+':'+turnId;}
-  publicTurn(turn){return {id:turn?.id,status:turn?.status,...(turn?.error&&typeof turn.error.message==='string'?{error:{message:this.redactHistory(turn.error.message).slice(0,2048)}}:{})};}
+  publicTurn(turn){return {id:turn?.rootTurnId||turn?.id,status:turn?.status,...(turn?.error&&typeof turn.error.message==='string'?{error:{message:this.redactHistory(turn.error.message).slice(0,2048)}}:{})};}
+  reviewStarted(threadId,target){this.reviewPending??=new Map();this.reviewPending.set(threadId,target);}
+  reviewAccepted(threadId,target,result){
+    this.reviewPending?.delete(threadId);const turnId=result?.turn?.rootTurnId||result?.turn?.id;
+    if(typeof turnId==='string'){this.reviewScopes.set(threadId+':'+turnId,target);this.reviewResults.delete(threadId+':'+turnId);}
+  }
+  reviewFailed(threadId,error){
+    this.reviewPending?.delete(threadId);if(!this.conversations.hasChat(threadId))return;
+    const id='review-failed-'+crypto.randomUUID(),message=String(error?.message??error).slice(0,2000);
+    this.conversations.reviewEvent(threadId,{itemId:id,phase:'failed',target:'review',text:'코드 리뷰를 시작하지 못했습니다.\n'+message});
+  }
   childrenActive(){return [...(this.engine?.liveTurns?.values()??[])].filter(turn=>!this.conversations.hasChat(turn.threadId)).length;}
   progressSnapshot(threadId,extra={}){
     const chat=this.conversations.chat(threadId),saved=this.turnProgress.get(threadId),status=chat.status==='running'?'running':chat.status==='interrupted'?'interrupted':['failed','error'].includes(chat.status)?'failed':'idle';
@@ -55,7 +68,16 @@ class Controller extends EventEmitter {
     // Only that request's finally block may release it.
     this.features.finishWorkflow(threadId,normalized);
     this.flushHistory(threadId);const conversation=this.conversations.finishTurn(threadId,normalized);this.historyChanged(conversation.projectId,threadId);
-    this.progress(threadId,turnId,normalized,{source});return true;
+    this.progress(threadId,turnId,normalized,{source});
+    if(normalized==='completed' && this.conversationFlow?.get({threadId}).contributeMemories){
+      this.projectMemory??=new (require('./project-memory.cjs').ProjectMemory)(this);
+      const generation=this.generation;
+      this.projectMemory.learn(threadId,turnId)?.then(()=>{
+        if(generation===this.generation && !this.activeTurn && !this.turnPending)this.conversationFlow.onTurnFinished(threadId,normalized);
+        this.sessions?.scheduleRelease(this);
+      }).catch(error=>this.features.error(error));
+    }else this.conversationFlow?.onTurnFinished(threadId,normalized);
+    return true;
   }
   async status(params){
     if(Object.keys(params).some(key=>!['threadId','turnId'].includes(key))||typeof params.threadId!=='string'||params.turnId!==undefined&&(typeof params.turnId!=='string'||!params.turnId||params.turnId.length>200))throw Error('진행 상태 조회 값을 확인하세요.');
@@ -180,23 +202,21 @@ class Controller extends EventEmitter {
     return value;
   }
   settings(allowMissingWorkspace=false){
-    try{const value=this.store.get();if(!allowMissingWorkspace&&this.conversations.isWorkspaceDeleted(value.workspace))throw Error('프로젝트를 먼저 추가하거나 선택하세요.');return value;}catch(error){
-      if(!allowMissingWorkspace||!fs.existsSync(this.store.file))throw error;
-      let raw;try{raw=JSON.parse(fs.readFileSync(this.store.file,'utf8'));}catch{throw error;}
-      if(typeof raw.workspace!=='string'||!path.isAbsolute(raw.workspace)||fs.statSync(raw.workspace,{throwIfNoEntry:false})?.isDirectory())throw error;
-      // Validate every other setting while allowing an unavailable saved project to remain listed.
-      const value=validate({...raw,workspace:this.dataRoot},this.dataRoot);return {...value,workspace:path.resolve(raw.workspace)};
-    }
+    const value=this.store.get();
+    if(!allowMissingWorkspace&&(!this.workspaceBound||!value.workspaceAvailable||this.conversations.isWorkspaceDeleted(value.workspace)))throw Error('프로젝트 폴더를 선택하거나 다시 연결하세요.');
+    return value;
   }
   historyProject(){
-    const selected=this.conversations.selectedProject(),settings=this.settings(true);
+    const selected=this.conversations.selectedProject();
+    if(this.historyLanding)return selected;
+    const settings=this.settings(true);
     if(this.conversations.isWorkspaceDeleted(settings.workspace))return selected;
     if(fs.statSync(settings.workspace,{throwIfNoEntry:false})?.isDirectory()){
       const project=this.conversations.ensureProject(settings.workspace);
-      if(project.id!==selected?.id)this.conversations.selectProject(project.id);
+      if(!this.backgroundLoad && project.id!==selected?.id)this.conversations.selectProject(project.id);
       return project;
     }
-    return selected??(this.conversations.isWorkspaceDeleted(this.store.workspace)?null:this.conversations.ensureProject(this.store.workspace));
+    return selected??(this.historyLanding?null:this.conversations.isWorkspaceDeleted(this.store.workspace)?null:this.conversations.ensureProject(this.store.workspace));
   }
   historyChanged(projectId,threadId){this.emit('event',{type:'history-changed',projectId,threadId:threadId??null});}
   guardSwitch(){if(this.activeTurn||this.turnPending||this.threadPending||this.attachmentsPending||this.engine?.liveTurns?.size||this.features.terminalPending||this.features.startingWorkflow)throw Error('현재 응답과 로컬 에이전트가 끝나거나 중단된 뒤 프로젝트·대화를 변경하세요.');if(this.historyFailure)throw this.historyFailure;}
@@ -213,6 +233,7 @@ class Controller extends EventEmitter {
       await this.stop();
       if(this.historyFailure)throw this.historyFailure;
       const record=this.conversations.deleteChat(id),result=this.cleanupDeletedConversation(record);
+      this.flow.deleteChat(id);
       const selectedThreadId=this.conversations.load().projects.find(p=>p.id===record.projectId)?.lastThreadId??null;
       this.historyChanged(record.projectId,selectedThreadId);this.emit('event',{type:'permissions-changed'});
       return {deleted:true,threadId:id,projectId:record.projectId,selectedThreadId,...result};
@@ -251,6 +272,7 @@ class Controller extends EventEmitter {
       if(!warnings.length)try{this.conversations.completeProjectDeletion(id);}catch(error){warnings.push('프로젝트 정리 완료 상태 저장 실패: '+error.message);}
       cleanup.retryable=warnings.length>0;
       const selected=this.conversations.selectedProject();this.historyChanged(selected?.id??null,selected?.lastThreadId??null);this.emit('event',{type:'permissions-changed'});this.features.changed();
+      this.flow.deleteProject(id);
       return {deleted:true,projectId:id,deletedThreadIds:records.map(c=>c.threadId),selectedProjectId:selected?.id??null,selectedThreadId:selected?.lastThreadId??null,cleanup,...(warnings.length?{warnings}: {})};
     }finally{this.threadPending=false;}
   }
@@ -331,19 +353,20 @@ class Controller extends EventEmitter {
   async selectProject(project){
     const actual=canonicalProject(project.path),previous=this.settings(true),selected=this.conversations.selectedProject();
     if(path.resolve(previous.workspace)!==path.resolve(actual)||selected?.id!==project.id)await this.stop();
-    const saved=this.store.save({...previous,workspace:actual});
+    const saved=this.store.save({...previous,workspace:actual});this.workspaceBound=true;
     try{this.conversations.selectProject(project.id);}catch(error){try{this.store.save(previous);}catch{}throw error;}
     this.historyChanged(project.id,project.lastThreadId);return {id:project.id,name:project.name,path:saved.workspace,updatedAt:project.updatedAt};
   }
   async loadConversation(threadId){
     const conversation=this.conversations.chat(threadId),project=this.conversations.project(conversation.projectId);
-    await this.selectProject(project);
+    canonicalProject(project.path);
+    if(!this.backgroundLoad)await this.selectProject(project);
     const engine=await this.ensureEngine();const result=await engine.resumeThread(threadId);
     if(result?.thread?.id!==threadId)throw Error('로컬 엔진이 다른 대화를 반환하여 재개하지 않았습니다.');
     if(result.thread.cwd&&path.resolve(result.thread.cwd)!==path.resolve(project.path))throw Error('저장된 대화의 작업 폴더가 일치하지 않습니다.');
     if(result.modelProvider&&result.modelProvider!=='mydex_local')throw Error('로컬 제공자와 일치하지 않아 대화를 재개하지 않았습니다.');
     if(result.thread.historyMode&&conversation.nativeHistoryMode!==result.thread.historyMode)this.conversations.mutate(data=>{data.chats.find(c=>c.id===threadId).nativeHistoryMode=result.thread.historyMode;});
-    this.threads.add(threadId);const selected=this.conversations.selectChat(threadId);this.historyChanged(project.id,threadId);
+    this.threads.add(threadId);const selected=this.backgroundLoad?conversation:this.conversations.selectChat(threadId);this.historyChanged(project.id,threadId);
     return {...result,conversation:selected};
   }
   notification(event){
@@ -354,16 +377,18 @@ class Controller extends EventEmitter {
       return;
     }
     this.observePermissionLineage(event);
-    const p=event.params??{},id=p.threadId,item=p.item,turnId=p.turn?.id??p.turnId,own=typeof id==='string'&&this.conversations.hasChat(id),previous=this.turnProgress.get(id),current=this.activeTurn&&this.activeTurn.threadId===id?this.activeTurn.turnId:previous?.active?previous.turnId:null;
+    const p=event.params??{},id=p.threadId,item=p.item,actualTurnId=p.turn?.id??p.turnId,rootTurnId=p.turn?.rootTurnId,turnMapKey=typeof id==='string'&&typeof actualTurnId==='string'?id+':'+actualTurnId:null;
+    if(event.method==='turn/started'&&turnMapKey){const root=typeof rootTurnId==='string'?rootTurnId:actualTurnId;this.turnRoots.set(turnMapKey,root);this.turnRoots.set(id+':'+root,root);const target=this.reviewPending?.get(id);if(target){this.reviewScopes.set(id+':'+root,target);this.reviewPending.delete(id);}}
+    const turnId=turnMapKey?this.turnRoots.get(turnMapKey)??actualTurnId:actualTurnId,own=typeof id==='string'&&this.conversations.hasChat(id),previous=this.turnProgress.get(id),current=this.activeTurn&&this.activeTurn.threadId===id?this.activeTurn.turnId:previous?.active?previous.turnId:null;
     if(own&&typeof turnId==='string'){
       if(event.method==='turn/started'&&(this.completedTurns.has(this.turnKey(id,turnId))||current&&current!==turnId))return;
       if(event.method!=='turn/started'&&current&&current!==turnId)return;
       if(event.method==='turn/completed'&&!current&&previous?.turnId&&previous.turnId!==turnId)return;
     }
     if(event.method==='serverRequest/resolved'){const key=String(p.requestId),entry=this.permissionPending.get(key);if(entry)this.permissionResolvedEvent(entry);else this.permissionResolved.add(key);}
-    if(event.method==='turn/completed')for(const entry of [...this.permissionPending.values()])if((entry.request.params?.threadId===id||entry.request.params?.conversationId===id)&&(!this.engine?.liveTurns?.get(id)||this.engine.liveTurns.get(id).turnId===turnId)&&(entry.request.params?.turnId===undefined||entry.request.params.turnId===turnId))this.permissionResolvedEvent(entry);
+    if(event.method==='turn/completed')for(const entry of [...this.permissionPending.values()]){const active=this.engine?.liveTurns?.get(id),same=active&&(active.turnId===turnId||active.rootTurnId===turnId);if((entry.request.params?.threadId===id||entry.request.params?.conversationId===id)&&(!active||same)&&(entry.request.params?.turnId===undefined||entry.request.params.turnId===turnId||active?.turnId===entry.request.params.turnId))this.permissionResolvedEvent(entry);}
     if(own&&event.method==='turn/started'){
-      this.activeTurn={threadId:id,turnId};if(!previous?.active||previous.turnId!==turnId)this.progress(id,turnId,'waiting',{newTurn:true});
+      this.activeTurn={threadId:id,turnId,nativeTurnId:actualTurnId};if(!previous?.active||previous.turnId!==turnId)this.progress(id,turnId,'waiting',{newTurn:true});
     }
     if(own&&current&&(!turnId||turnId===current)){
       if(event.method.startsWith('item/reasoning/')&&typeof p.delta==='string'&&p.delta.length)this.progress(id,current,'thinking');
@@ -376,7 +401,11 @@ class Controller extends EventEmitter {
         else if(event.method==='item/agentMessage/delta'&&typeof p.itemId==='string'&&typeof p.delta==='string'){
           const key=id+':'+p.itemId,entry=this.pendingAssistant.get(key)??{threadId:id,itemId:p.itemId,turnId:p.turnId,text:''};entry.text+=p.delta;this.pendingAssistant.set(key,entry);this.scheduleHistory();
         }else if(event.method==='item/completed'&&item?.type==='agentMessage'&&(!item.phase||item.phase==='final_answer'||item.phase==='commentary')){
-          this.pendingAssistant.delete(id+':'+item.id);this.conversations.assistant(id,{itemId:item.id,turnId:p.turnId,text:this.redactHistory(item.text??''),completed:true});
+          this.pendingAssistant.delete(id+':'+item.id);const review=this.reviewResults.get(id+':'+turnId),text=this.redactHistory(item.text??'');if(!(item.phase==null&&review===text))this.conversations.assistant(id,{itemId:item.id,turnId,text,completed:true});
+        }else if(event.method==='item/completed'&&item?.type==='enteredReviewMode'){
+          const target=typeof item.review==='string'?item.review.slice(0,20000):'검토 범위';this.conversations.reviewEvent(id,{itemId:item.id,turnId,phase:'entered',target,text:'코드 리뷰 시작 · '+target});
+        }else if(event.method==='item/completed'&&item?.type==='exitedReviewMode'){
+          const text=this.redactHistory(typeof item.review==='string'?item.review:'');this.reviewResults.set(id+':'+turnId,text);if(this.reviewResults.size>64)this.reviewResults.delete(this.reviewResults.keys().next().value);this.conversations.reviewEvent(id,{itemId:item.id,turnId,phase:'exited',target:this.reviewScopes.get(id+':'+turnId)?.type??'review',text});
         }else if(['item/started','item/completed'].includes(event.method)&&item?.type==='mcpToolCall'){
           this.saveMcpTool(id,item,p.turnId,event.method==='item/started');
         }else if(event.method==='item/completed'&&['commandExecution','fileChange'].includes(item?.type)){
@@ -393,7 +422,7 @@ class Controller extends EventEmitter {
           this.conversations.tool(id,{itemId:'plan-'+p.turnId,turnId:p.turnId,text:this.boundedToolText(text)});
         }else if(event.method==='thread/goal/updated'){
           this.conversations.tool(id,{itemId:'goal-'+id,text:this.boundedToolText(`목표: ${p.goal?.objective??''}\n상태: ${p.goal?.status??''}`)});
-        }else if(event.method==='turn/completed')this.finishKnownTurn(id,turnId,p.turn?.status??'failed');
+        }else if(event.method==='turn/completed'){this.finishKnownTurn(id,turnId,p.turn?.status??'failed');this.reviewScopes.delete(id+':'+turnId);for(const key of [...this.turnRoots.keys()])if(key.startsWith(id+':')&&this.turnRoots.get(key)===turnId)this.turnRoots.delete(key);}
         else if(event.method==='error'&&p.willRetry===false&&turnId&&current===turnId)this.finishKnownTurn(id,turnId,'failed');
       }
     }catch(error){this.historyError(error);}
@@ -402,7 +431,7 @@ class Controller extends EventEmitter {
     // Reasoning text stays out of the renderer and Mydex's conversation store.
     // The copied native engine may keep its own protocol history for resume.
     if(!event.method.startsWith('item/reasoning/')&&item?.type!=='reasoning'){
-      const publicParams={...p,...(p.turn?{turn:this.publicTurn(p.turn)}:{})};
+      const publicParams={...p,...(p.turn?{turn:this.publicTurn(p.turn)}:{}),...(event.method==='turn/started'&&turnId?{turnId}:{})};
       if(item?.type==='userMessage'&&Array.isArray(item.content))publicParams.item={...item,content:item.content.map(block=>['image','localImage','input_image','image_url'].includes(block?.type)?{type:'image',imageDataOmitted:true}:block)};
       this.emit('event',{type:'notification',...event,params:publicParams});
     }
@@ -410,6 +439,17 @@ class Controller extends EventEmitter {
   async invoke(method,params={}){
     if(!params||typeof params!=='object'||Array.isArray(params))throw Error('요청 형식이 올바르지 않습니다.');
     if(['chat:fork','chat:branch-before-last','chat:export'].includes(method))this.attachments.verifyMessages(this.conversations.chat(params.threadId).messages);
+    if(method.startsWith('pty:'))return this.terminals.invoke(method,params);
+    if(method==='chat:steer'){
+      const {threadId,text,expectedTurnId}=params;
+      if(!this.activeTurn||this.activeTurn.threadId!==threadId||this.activeTurn.turnId!==expectedTurnId||typeof text!=='string'||!text.trim()||text.length>100000)throw Error('현재 실행 중인 대화와 작업을 확인하세요.');
+      const result=await this.engine.sendTurn({threadId,text,expectedTurnId});
+      if(result.turnId!==expectedTurnId)throw Error('엔진이 지시를 반영한 작업을 확인할 수 없습니다.');
+      this.conversations.mutate(data=>{const chat=data.chats.find(row=>row.id===threadId);chat.messages.push({id:crypto.randomUUID(),turnId:expectedTurnId,role:'user',text:this.redactHistory(text),status:'completed',createdAt:new Date().toISOString()});});
+      this.historyChanged(this.conversations.chat(threadId).projectId,threadId);return result;
+    }
+    if(method.startsWith('conversation-flow:'))return this.flow.invoke(method,params);
+    if((method.startsWith('git:')||method.startsWith('project:environment')) && !['git:status','git:diff','git:log'].includes(method))return this.development.invoke(method,params);
     switch(method){
       case 'chats:delete':return this.deleteConversation(params);
       case 'projects:delete':return this.deleteProject(params);
@@ -442,10 +482,10 @@ class Controller extends EventEmitter {
       case 'settings:get':return this.settings(true);
       case 'web:status':return this.web.status(this.settings().workspace);
       case 'web:documents-status':{
-        this.guardSwitch();if(Object.keys(params).length)throw Error('문서 색인 상태 요청에는 인수를 넣지 마세요.');return this.web.documentAction('status',this.settings().workspace);
+        this.guardSwitch();if(this.sessions?.browserRoutes)await this.sessions.browserRoutes.prepare(this.settings().workspace);if(Object.keys(params).length)throw Error('문서 색인 상태 요청에는 인수를 넣지 마세요.');return this.web.documentAction('status',this.settings().workspace);
       }
       case 'web:documents-refresh':{
-        this.guardSwitch();if(Object.keys(params).length)throw Error('문서 색인 갱신에는 인수를 넣지 마세요.');this.threadPending=true;
+        this.guardSwitch();if(this.sessions?.browserRoutes)await this.sessions.browserRoutes.prepare(this.settings().workspace);if(Object.keys(params).length)throw Error('문서 색인 갱신에는 인수를 넣지 마세요.');this.threadPending=true;
         try{await this.stop();return await this.web.documentAction('refresh',this.settings().workspace);}finally{this.threadPending=false;}
       }
       case 'web:session-clear':{
@@ -461,15 +501,35 @@ class Controller extends EventEmitter {
         finally{this.threadPending=false;}
       }
       case 'settings:save':{
-        this.guardSwitch();const previous=this.settings(true),value=validate({...previous,...params},this.store.workspace);
-        if(this.conversations.isWorkspaceDeleted(value.workspace)&&!this.conversations.isSameProjectPath(value.workspace,previous.workspace))throw Error('삭제한 프로젝트 폴더는 프로젝트 추가에서 명시적으로 다시 추가하세요.');
-        const project=this.conversations.isWorkspaceDeleted(value.workspace)?null:this.conversations.ensureProject(value.workspace);this.threadPending=true;
+        this.guardSwitch();const previous=this.settings(true),value=validate({...previous,...params},this.store.workspace,{allowMissingWorkspace:true});
+        if(typeof value.workspace==='string'&&this.conversations.isWorkspaceDeleted(value.workspace)&&!this.conversations.isSameProjectPath(value.workspace,previous.workspace??''))throw Error('삭제한 프로젝트 폴더는 프로젝트 추가에서 명시적으로 다시 추가하세요.');
+        let workspaceAvailable=false;try{workspaceAvailable=typeof value.workspace==='string'&&fs.statSync(value.workspace).isDirectory();}catch{}
+        const explicitlyBound=!this.historyLanding||this.workspaceBound||(typeof params.workspace==='string'&&params.workspace!==previous.workspace);
+        const project=!workspaceAvailable||!explicitlyBound||this.conversations.isWorkspaceDeleted(value.workspace)?null:this.conversations.ensureProject(value.workspace);this.threadPending=true;
         try{await this.stop();const saved=this.store.save(value);
-          try{if(project)this.conversations.selectProject(project.id);}catch(error){try{this.store.save(previous);}catch{}throw error;}
+          try{if(project){this.conversations.selectProject(project.id);this.workspaceBound=true;}}catch(error){try{this.store.save(previous);}catch{}throw error;}
           this.historyChanged(project?.id??null,project?.lastThreadId??null);return saved;
         }finally{this.threadPending=false;}
       }
-      case 'projects:list':{this.historyProject();return this.conversations.listProjects();}
+      case 'projects:list':return this.conversations.listProjects();
+      case 'chats:recent':if(Object.keys(params).some(k=>k!=='includeArchived'))throw Error('최근 대화 조회 옵션을 확인하세요.');return this.conversations.recentChats(params);
+      case 'chats:get':if(Object.keys(params).join(',')!=='threadId'||typeof params.threadId!=='string')throw Error('대화 ID를 확인하세요.');return this.conversations.chatDetails(params.threadId);
+      case 'projects:relink':{
+        this.guardSwitch();if(Object.keys(params).join(',')!=='projectId'||typeof params.projectId!=='string')throw Error('다시 연결할 프로젝트를 확인하세요.');
+        const project=this.conversations.project(params.projectId),selected=this.conversations.selectedProject();
+        const chosen=await this.pickWorkspace?.();if(!chosen)return {canceled:true,projectId:project.id};
+        this.guardSwitch();
+        if(this.sessions&&[...this.sessions.controllers].some(c=>this.sessions.inUse(c)||c.activeTurn||c.permissionPending?.size||c.engine?.pending?.size))throw Error('다른 대화나 로컬 작업이 진행 중입니다. 작업이 끝난 뒤 다시 연결하세요.');
+        const {WorkspaceServices}=require('./workspace-services.cjs'),candidate=new WorkspaceServices({workspace:chosen,protectedPaths:[this.dataRoot]}),root=path.resolve(this.dataRoot),relative=path.relative(root,candidate.realWorkspace),reverse=path.relative(candidate.realWorkspace,root);
+        if(relative===''||(!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative))||reverse===''||(!reverse.startsWith('..'+path.sep)&&reverse!=='..'&&!path.isAbsolute(reverse)))throw Error('앱 전용 데이터 폴더를 프로젝트로 선택할 수 없습니다.');
+        this.threadPending=true;
+        try{
+          for(const c of this.sessions?.controllers??[this]){
+            if(c.engine&&this.conversations.isSameProjectPath(c.engine.options.cwd,project.path))await c.stop();
+          }
+          const updated=this.conversations.relinkProject(project.id,chosen);if(selected?.id===updated.id){const previous=this.settings(true);try{this.store.save({...previous,workspace:updated.path});if(this.workspaceBound)this.pinWorkspace?.(updated.path);}catch(error){this.conversations.restoreProjectPath(updated.id,project.path);throw error;}}this.historyChanged(updated.id,updated.lastThreadId);return {canceled:false,projectId:updated.id,id:updated.id,name:updated.name,path:updated.path,updatedAt:updated.updatedAt,available:true};}
+        finally{this.threadPending=false;}
+      }
       case 'projects:select':{this.guardSwitch();const project=this.conversations.ensureProject(params.path);this.threadPending=true;try{return await this.selectProject(project);}finally{this.threadPending=false;}}
       case 'chats:list':{const project=this.historyProject();if(params.projectId===undefined&&!project)return {chats:[],selectedThreadId:null};return this.conversations.listChats(params.projectId??project.id,{includeArchived:params.includeArchived===true});}
       case 'chat:deselect':{this.guardSwitch();const project=this.historyProject();this.conversations.deselect();this.historyChanged(project?.id??null,null);return {selectedThreadId:null};}
@@ -482,7 +542,7 @@ class Controller extends EventEmitter {
       case 'models:list':return this.listModels();
       case 'connection:test':return this.testConnection();
       case 'chat:start':{
-        this.guardSwitch();let project=this.historyProject();
+        this.guardSwitch();if(this.historyLanding&&!this.workspaceBound&&!params.projectId)throw Error('프로젝트 폴더를 선택하세요.');let project=this.historyProject();
         if(!project&&!params.projectId)throw Error('프로젝트를 먼저 추가하거나 선택하세요.');
         this.threadPending=true;
         try{if(params.projectId&&params.projectId!==project?.id){project=this.conversations.project(params.projectId);await this.selectProject(project);}
@@ -493,7 +553,9 @@ class Controller extends EventEmitter {
       }
       case 'chat:send':{
         if(Object.keys(params).some(k=>!['threadId','text','skillPaths','imageIds'].includes(k)))throw Error('메시지 입력 필드를 확인하세요.');
-        const conversation=this.conversations.chat(params.threadId);
+        const conversation=this.conversations.chat(params.threadId),project=this.conversations.project(conversation.projectId);
+        const actual=canonicalProject(project.path),activeWorkspace=canonicalProject(this.settings(true).workspace);
+        if(!this.conversations.isSameProjectPath(actual,activeWorkspace))throw Error('대화 프로젝트가 현재 실행 폴더와 다릅니다. 대화를 다시 열어 작업 폴더를 맞추세요.');
         if(this.activeTurn||this.turnPending||this.threadPending||this.attachmentsPending||this.engine?.liveTurns?.size||this.features.terminalPending)throw Error('현재 응답 또는 로컬 에이전트가 진행 중입니다.');
         if(this.historyFailure)throw this.historyFailure;
         const images=this.attachments.resolveIds(params.imageIds===undefined?[]:params.imageIds);
@@ -505,8 +567,10 @@ class Controller extends EventEmitter {
           const engine=await this.ensureEngine();
           // Recheck after asynchronous engine setup, before either history or native input changes.
           const checked=this.attachments.resolveIds(images.map(image=>image.metadata.id));this.attachments.verifyMessages(conversation.messages);
-          this.conversations.beginTurn(params.threadId,this.redactHistory(params.text),checked.map(image=>image.metadata));requestBegan=true;this.historyChanged(conversation.projectId,params.threadId);this.progress(params.threadId,null,'waiting',{newTurn:true});
-          const result=await engine.sendTurn({threadId:params.threadId,text:params.text,...(params.skillPaths!==undefined?{skillPaths:params.skillPaths}:{}),...(checked.length?{images:checked.map(image=>image.dataUrl)}:{})});
+          this.conversations.beginTurn(params.threadId,this.redactHistory(params.text),checked.map(image=>image.metadata),{select:!this.sessions||(this===this.sessions.current && this.viewThreadId===params.threadId)});requestBegan=true;this.historyChanged(conversation.projectId,params.threadId);this.progress(params.threadId,null,'waiting',{newTurn:true});
+          const roleContext=typeof this.roleContext==='string'?this.roleContext:'';this.roleContext=null;
+          const options={threadId:params.threadId,text:params.text+(this.sessions?.ide?.context(this,params.threadId)||'')+roleContext,...(params.skillPaths!==undefined?{skillPaths:params.skillPaths}:{}),...(checked.length?{images:checked.map(image=>image.dataUrl)}:{})};
+          const result=await engine.sendTurn(await this.flow.prepareTurn(options));
           if(typeof result?.turn?.id!=='string'||!result.turn.id||result.turn.id.length>200||!['inProgress','completed','failed','interrupted','cancelled','canceled'].includes(result.turn.status))throw Error('로컬 엔진이 유효한 작업 상태를 반환하지 않았습니다.');
           if(!this.completedTurns.has(this.turnKey(params.threadId,result.turn.id))){
             this.conversations.markStarted(params.threadId,result.turn.id);
@@ -572,25 +636,54 @@ class Controller extends EventEmitter {
     return {ok:true,inferenceChecked:true,message:'로컬 Responses 응답을 확인했습니다. 도구 호출·스트리밍 호환은 실제 대화에서 별도로 확인합니다.'};
   }
   async ensureEngine(){
+    const configuration=this.settings();if(typeof configuration.workspace!=='string'||!configuration.workspaceAvailable)throw Error('프로젝트 폴더를 선택하거나 다시 연결하세요.');canonicalProject(configuration.workspace);
     if(this.engine?.state==='ready')return this.engine;
     if(this.starting)return this.starting;
     this.starting=this._startEngine().finally(()=>{this.starting=null;});return this.starting;
+  }
+  roleToolVisible(threadId){
+    const active=this.activeTurn;
+    if(!active||active.threadId!==threadId||!this.sessions?.roles||this.roleProfile||
+      this.reviewPending?.has(threadId)||this.reviewScopes.has(this.turnKey(threadId,active.turnId)))return false;
+    try{
+      const {project}=this.sessions.roles.parentProject(threadId);
+      return this.sessions.roles.project(project.id).row.enabled===true;
+    }catch{return false;}
+  }
+  async dynamicRoleTool(request){
+    try{
+      if(!this.sessions?.roles||this.roleProfile||request.namespace!=='mydex_roles'||request.tool!=='delegate'||typeof request.threadId!=='string'||typeof request.turnId!=='string'||this.activeTurn?.threadId!==request.threadId||this.activeTurn?.turnId!==request.turnId)throw Error('역할 도구 요청의 부모 대화나 작업을 확인할 수 없습니다.');
+      if(!this.roleToolVisible(request.threadId))throw Error('현재 프로젝트와 작업에서 자동 역할 위임이 비활성화되어 있습니다.');
+      const input=request.arguments;if(!input||typeof input!=='object'||Array.isArray(input))throw Error('역할 위임 입력 형식이 올바르지 않습니다.');
+      const allowed=new Set(['role','task','model','effort']);if(Object.keys(input).some(key=>!allowed.has(key)))throw Error('역할 위임 입력 필드를 확인하세요.');
+      return await this.sessions.roles.delegate({...input,threadId:request.threadId},{pausedTurnId:request.turnId});
+    }catch(error){return {schemaVersion:1,status:'failed',error:String(error.message??error).slice(0,1000)};}
   }
   async _startEngine(){
     if(!this.historyProject())throw Error('프로젝트를 먼저 추가하거나 선택하세요.');
     const generation=this.generation+1;
     await this.stop();
     if(generation!==this.generation)throw Error('로컬 엔진 시작이 취소되었습니다.');
-    const s=this.web.engineSettings(this.settings());if(!s.model)throw Error('모델 ID를 입력하고 저장하세요.');
+    const configuration=this.settings();
+    if(this.sessions?.browserRoutes && this.web.status(configuration.workspace).enabled)await this.sessions.browserRoutes.prepare(configuration.workspace);
+    const s=this.web.engineSettings(configuration);if(!s.model)throw Error('모델 ID를 입력하고 저장하세요.');
     this.offeredTools=[];this.emit('event',{type:'tool-catalog',model:s.model,tools:[]});
     if(!fs.existsSync(this.enginePath))throw Error('복사한 로컬 엔진을 찾을 수 없습니다. 배포 폴더를 확인하세요.');
-    const proxy=new LocalProxy(s,{apiKey:this.key(s),onTools:tools=>{if(this.proxy!==proxy)return;this.offeredTools=tools;this.emit('event',{type:'tool-catalog',model:s.model,tools});},onToolDiagnostic:diagnostic=>{if(this.proxy===proxy)this.emit('event',{type:'tool-diagnostic',...diagnostic});}});this.proxy=proxy;
+    const proxy=new LocalProxy(s,{apiKey:this.key(s),roleToolVisible:threadId=>this.roleToolVisible(threadId),onTools:tools=>{if(this.proxy!==proxy)return;this.offeredTools=tools;this.emit('event',{type:'tool-catalog',model:s.model,tools});},onToolDiagnostic:diagnostic=>{if(this.proxy===proxy)this.emit('event',{type:'tool-diagnostic',...diagnostic});}});this.proxy=proxy;
     let engine;
     try{
       const baseUrl=await proxy.start();const home=path.join(this.dataRoot,'engine');
       if(generation!==this.generation)throw Error('로컬 엔진 시작이 취소되었습니다.');
-      writeEngineConfig(home,s,baseUrl);
-      engine=new this.EngineClass({executablePath:this.enginePath,home,cwd:s.workspace,baseUrl,model:s.model,timeoutMs:s.timeoutMs,contextWindow:s.contextWindow,localMcpServers:s.localMcpServers??[]});
+      // Keep the shared history home independent from concurrently running project proxies.
+      const processConfig=this.sessions ? require('./settings.cjs').nativeProcessConfig(s,baseUrl) : undefined;
+      let roleTransportEnabled=false;
+      if(processConfig&&!this.roleProfile){
+        const bridge=require('./role-transport.cjs').roleTransportConfig({enginePath:this.enginePath,nodePath:this.web.nodePath});
+        processConfig.push(bridge);roleTransportEnabled=true;
+      }
+      if(processConfig) writeEngineConfig(home,{...s,model:'mydex-local',contextWindow:16384,timeoutMs:60000,localMcpServers:[]},'http://127.0.0.1:1/v1');
+      else writeEngineConfig(home,s,baseUrl);
+      engine=new this.EngineClass({executablePath:this.enginePath,home,processConfig,cwd:s.workspace,baseUrl,model:s.model,timeoutMs:s.timeoutMs,contextWindow:s.contextWindow,localMcpServers:s.localMcpServers??[],roleTransportEnabled,disableNativeAgents:!!this.roleProfile,dynamicToolHandler:request=>this.dynamicRoleTool(request)});
       this.engine=engine;
       const builtin=s.localMcpServers?.find(server=>server.id==='mydex_web');
       if(builtin&&builtin.enabled===true&&builtin.workspace===this.web.project(s.workspace)&&this.web.status(s.workspace).enabled&&builtin.command===this.web.nodePath&&builtin.args?.length===3&&builtin.args[0]===this.web.entryPath&&builtin.args[1]==='--config'&&builtin.args[2]===path.join(this.dataRoot,'web-runtime',this.web.id(s.workspace)+'.json'))this.trustedWebEngine=engine;
@@ -600,7 +693,7 @@ class Controller extends EventEmitter {
       engine.on('exit',event=>{
         if(this.engine!==engine)return;
         this.features.engineEnded();
-        try{this.flushHistory();this.conversations.interruptRunning();}catch(error){this.historyError(error);}
+        try{this.flushHistory();this.interruptSavedTurns();}catch(error){this.historyError(error);}
         this.engine=null;if(this.proxy===proxy)this.proxy=null;
         this.clearPermissionState();
         this.cleanup=proxy.stop().catch(()=>{});
@@ -617,12 +710,17 @@ class Controller extends EventEmitter {
       await engine?.stop();await proxy.stop();throw error;
     }
   }
+  interruptSavedTurns(){
+    const active=new Set([...this.turnProgress].filter(([,p])=>p.active).map(([id])=>id));
+    if(this.activeTurn)active.add(this.activeTurn.threadId);
+    this.conversations.interruptRunning(this.sessions?active:undefined);
+  }
   async stop(){
-    this.stopping=true;this.generation++;
+    this.stopping=true;this.generation++;this.projectMemory?.stop();
     this.clearPermissionState();
     try{
       await this.features.engineStopping();
-      try{this.flushHistory();this.conversations.interruptRunning();}catch(error){this.historyError(error);}
+      try{this.flushHistory();this.interruptSavedTurns();}catch(error){this.historyError(error);}
       const engine=this.engine,proxy=this.proxy;this.engine=null;this.proxy=null;await engine?.stop();await proxy?.stop();await this.cleanup;this.threads.clear();this.completedTurns.clear();this.activeTurn=null;this.turnPending=false;
       for(const [threadId,progress]of this.turnProgress)if(progress.active)this.progress(threadId,progress.turnId,'interrupted');
       this.offeredTools=[];this.emit('event',{type:'agents-status',active:0});this.emit('event',{type:'tool-catalog',tools:[]});

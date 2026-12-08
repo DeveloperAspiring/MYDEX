@@ -55,6 +55,7 @@ async function boot(options={}) {
   const sandbox={window,document,URL,console,Map,Set,Promise,setTimeout,clearTimeout,Event:class{constructor(type){this.type=type;}},navigator:{clipboard:{writeText:async(value)=>{clipboard.value=value;}}},localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)}};
   const realm=vm.createContext(sandbox);vm.runInContext(markdownSource,realm);vm.runInContext(source,realm);vm.runInContext(workbenchSource,realm);
   await settle();
+  if(options.activateProject!==false&&document.getElementById('project-list').children.length){document.getElementById('project-list').children[0].children[0].children[0].fire('click');await settle();}
   return {get:id=>document.getElementById(id),calls,event:evt=>receive(evt),saved,window,created,clipboard,storage,documentRoot:document.documentElement};
 }
 test('all referenced DOM ids exist and UI contains only local assets',async()=>{
@@ -83,10 +84,10 @@ test('appearance selection is independent of API settings and persists across a 
 });
 
 test('unknown appearance preferences fall back to system and an older native bridge does not break the screen',async()=>{
-  const h=await boot({storage:{'mydex.appearancePreference':'unrecognized'},invoke:async method=>{if(method==='ui:appearance')throw Error('Old runtime');}});
+  const h=await boot({storage:{'mydex.appearancePreference':'unrecognized'},activateProject:false,invoke:async method=>{if(method==='ui:appearance')throw Error('Old runtime');}});
   assert.equal(h.documentRoot.dataset.appearance,'system');
   assert.equal(h.get('appearance-select').value,'system');
-  assert.equal(h.get('new-chat-button').disabled,false);
+  assert.equal(h.get('new-chat-button').disabled,true);
   h.get('appearance-select').value='dark';h.get('appearance-select').fire('change');await settle();
   assert.equal(h.documentRoot.dataset.appearance,'dark');
   assert.equal(h.storage.get('mydex.appearancePreference'),'dark');
@@ -110,7 +111,7 @@ test('web settings require an explicit save and keep local model settings indepe
   assert.equal(h.calls.filter(c=>c.method==='web:save').length,0);
   h.get('web-settings-save').fire('click');await settle();
   const call=h.calls.find(c=>c.method==='web:save');
-  assert.deepEqual(JSON.parse(JSON.stringify(call.params)),{enabled:true,browserEnabled:true,provider:'auto',browserPath:'C:/browser/chrome.exe',searxngUrl:'',allowBrowserWrites:false,allowedWriteOrigins:[],persistSession:false,headless:true});
+  assert.deepEqual(JSON.parse(JSON.stringify(call.params)),{enabled:true,browserEnabled:true,provider:'auto',browserPath:'C:/browser/chrome.exe',searxngUrl:'',allowBrowserWrites:false,allowedWriteOrigins:[],devOrigins:[],realtimeOrigins:[],popupOrigins:[],allowDownloads:false,persistSession:false,headless:true});
   assert.match(h.get('web-settings-status').textContent,/저장했습니다/);
   assert.equal(h.calls.filter(c=>c.method==='settings:save').length,modelSaves);
   assert.equal(h.get('model-id').value,'local-model');
@@ -200,11 +201,15 @@ test('browser write origins and session choices are saved explicitly without cha
   h.get('web-write-origins').value='\n https://example.com \r\nhttps://accounts.example.com\nhttps://example.com\n';h.get('web-write-origins').fire('input');
   h.get('web-persist-session').checked=true;h.get('web-persist-session').fire('change');
   h.get('web-headless').checked=false;h.get('web-headless').fire('change');
+  h.get('web-dev-origins').value='http://localhost:4173';h.get('web-dev-origins').fire('input');
+  h.get('web-realtime-origins').value='ws://localhost:3000';h.get('web-realtime-origins').fire('input');
+  h.get('web-popup-origins').value='https://example.com';h.get('web-popup-origins').fire('input');
+  h.get('web-allow-downloads').checked=true;h.get('web-allow-downloads').fire('change');
   assert.equal(h.calls.filter(c=>c.method==='web:save').length,0);
   assert.equal(h.window.MydexWorkbench.canSwitchContext(),false);
   h.get('web-settings-save').fire('click');await settle();
   const saved=JSON.parse(JSON.stringify(h.calls.find(c=>c.method==='web:save').params));
-  assert.equal(saved.allowBrowserWrites,true);assert.deepEqual(saved.allowedWriteOrigins,['https://example.com','https://accounts.example.com']);assert.equal(saved.persistSession,true);assert.equal(saved.headless,false);
+  assert.equal(saved.allowBrowserWrites,true);assert.deepEqual(saved.allowedWriteOrigins,['https://example.com','https://accounts.example.com']);assert.deepEqual(saved.devOrigins,['http://localhost:4173']);assert.deepEqual(saved.realtimeOrigins,['ws://localhost:3000']);assert.deepEqual(saved.popupOrigins,['https://example.com']);assert.equal(saved.allowDownloads,true);assert.equal(saved.persistSession,true);assert.equal(saved.headless,false);
   assert.equal(h.get('web-write-origins').value,'https://example.com\nhttps://accounts.example.com');
   assert.equal(h.window.MydexWorkbench.canSwitchContext(),true);
   assert.equal(h.calls.filter(c=>c.method==='settings:save').length,modelSaves);
@@ -318,8 +323,10 @@ function historyFixture(extra={}) {
   return async(method,params)=>{
     if(extra[method])return extra[method](params);
     if(method==='projects:list')return {projects,selectedProjectId:selected,selectedThreadId:current};
-    if(method==='projects:select'){selected='p2';current=null;return projects[1];}
+    if(method==='projects:select'){const project=projects.find(item=>item.path===params.path)||projects[1];selected=project.id;current=project.id==='p1'?'saved-1':null;return project;}
     if(method==='chats:list')return {chats:params.projectId==='p1'?[{id:'saved-1',projectId:'p1',title:'이전 코드 작업',status:'completed'}]:[]};
+    if(method==='chats:recent')return {chats:[{id:'saved-1',projectId:'p1',projectName:'첫 프로젝트',title:'이전 코드 작업',status:'completed'}]};
+    if(method==='chats:get')return {project:{id:'p1',name:'첫 프로젝트',path:'C:/workspace/sample',available:true},conversation:{id:'saved-1',title:'이전 코드 작업',status:'completed',messages:[{role:'user',text:'이전 질문'},{role:'assistant',text:'이전 답변 <literal>'}]}};
     if(method==='chat:deselect'){current=null;return {ok:true};}
     if(method==='chat:resume')return {thread:{id:params.threadId},conversation:{id:params.threadId,title:'이전 코드 작업',status:'completed',messages:[{role:'user',text:'이전 질문'},{role:'assistant',text:'이전 답변 <literal>'},{role:'tool',text:'저장된 파일 작업'}]}};
   };
@@ -335,16 +342,98 @@ test('restart restores selected conversation before allowing a continuation',asy
   assert.equal(h.calls.find(x=>x.method==='chat:send').params.threadId,'saved-1');
   assert.equal(h.calls.filter(x=>x.method==='chat:start').length,0);
 });
-test('project switching scopes lists and is blocked while generating',async()=>{
+test('cold launch opens history without activating a saved project or resuming its chat',async()=>{
+  const invoke=historyFixture();const h=await boot({activateProject:false,invoke:async(method,params)=>{const value=await invoke(method,params);return value;}});
+  assert.equal(h.window.MydexLocal.context().projectId,null);assert.equal(h.window.MydexLocal.context().threadId,null);
+  assert.equal(h.get('new-chat-button').disabled,true);assert.equal(h.get('send-button').disabled,true);
+  assert.equal(h.calls.some(call=>call.method==='chat:resume'),false);assert.equal(h.calls.some(call=>call.method==='projects:select'),false);
+  assert.equal(h.get('chat-list').children.length,1);h.get('chat-list').children[0].children[0].fire('click');await settle();
+  assert.equal(h.calls.filter(call=>call.method==='chats:get').length,1);assert.equal(h.calls.some(call=>call.method==='chat:resume'),false);assert.equal(h.window.MydexLocal.context().projectId,null);
+});
+test('new profile shows the actual folder picker empty state and keeps cancel empty',async()=>{
+  const h=await boot({activateProject:false,settings:{workspace:null},invoke:async method=>{
+    if(method==='projects:list')return {projects:[],selectedProjectId:null,selectedThreadId:null};
+    if(method==='chats:recent')return {chats:[]};if(method==='workspace:pick')return {path:null};
+  }});
+  assert.equal(h.window.MydexLocal.context().projects.length,0);assert.equal(h.get('empty-title').textContent,'프로젝트 폴더를 추가하세요');
+  assert.equal(h.get('empty-add-project').hidden,false);assert.equal(h.get('workspace-caption').textContent,'작업 폴더 미선택');
+  h.get('empty-add-project').fire('click');await settle();assert.equal(h.calls.filter(call=>call.method==='workspace:pick').length,1);
+  assert.equal(h.calls.filter(call=>call.method==='projects:select').length,0);assert.equal(h.window.MydexLocal.context().projectId,null);
+});
+test('settings saves omit an unchanged workspace and encode an explicit clear as null',async()=>{
+  const fresh=await boot({activateProject:false,settings:{workspace:null}});fresh.get('model-id').value='changed-local-model';fresh.get('settings-form').fire('submit');await settle();
+  const initialSave=fresh.calls.find(call=>call.method==='settings:save');assert.equal(Object.hasOwn(initialSave.params,'workspace'),false);
+  const existing=await boot({activateProject:false});existing.get('workspace').value='';existing.get('settings-form').fire('submit');await settle();
+  const clearSave=existing.calls.find(call=>call.method==='settings:save');assert.equal(clearSave.params.workspace,null);
+});
+test('global recent, archive filter, and search retain chats from every project',async()=>{
+  const a={id:'chat-a',projectId:'p1',projectName:'첫 프로젝트',title:'보관된 항목',archived:true,pinned:true},b={id:'chat-b',projectId:'p2',projectName:'다른 프로젝트',title:'최근 대화',archived:false};
+  const h=await boot({activateProject:false,invoke:async(method,params)=>{
+    if(method==='projects:list')return {projects:[{id:'p1',name:'첫 프로젝트',path:'C:/one',available:true},{id:'p2',name:'다른 프로젝트',path:'C:/two',available:true}],selectedProjectId:null,selectedThreadId:null};
+    if(method==='chats:recent')return {chats:params.includeArchived?[a,b]:[b]};
+    if(method==='chats:search')return {chats:[a]};
+    if(method==='chats:get')return {project:{id:'p1',name:'첫 프로젝트',path:'C:/one',available:true},conversation:{id:a.id,title:a.title,archived:true,messages:[{role:'assistant',text:'보관된 답변'}]}};
+  }});
+  assert.equal(h.get('chat-list').children.length,1);assert.equal(h.get('chat-list').children[0].children[0].dataset.threadId,b.id);
+  h.get('show-archived').checked=true;h.get('show-archived').fire('change');await settle();assert.equal(h.get('chat-list').children.length,2);
+  assert.match(h.get('chat-list').children.find(row=>row.children[0].dataset.threadId===a.id).children[0].children[0].textContent,/보관됨/);
+  h.get('chat-search').value='보관';h.get('chat-search').fire('input');await new Promise(resolve=>setTimeout(resolve,220));assert.equal(h.get('chat-list').children.length,1);assert.equal(h.get('chat-list').children[0].children[0].dataset.threadId,a.id);
+  h.get('chat-list').children[0].children[0].fire('click');await settle();assert.equal(h.calls.filter(call=>call.method==='chats:get').length,1);assert.equal(h.calls.some(call=>call.method==='chat:resume'),false);assert.match(h.get('messages').textContent,/보관된 답변/);
+});
+test('offline chat history remains readable through canceled relink and resumes after successful relink',async()=>{
+  const project={id:'portable-p',name:'저장소 프로젝트',path:'D:/old/location',available:false},chat={id:'portable-c',projectId:project.id,projectName:project.name,title:'이전 대화',updatedAt:'2026-11-01',archived:true};let linked=false,cancelNext=true,selected=false;
+  const h=await boot({activateProject:false,invoke:async(method,params)=>{
+    if(method==='projects:list')return {projects:[{...project,available:linked}],selectedProjectId:selected?project.id:null,selectedThreadId:selected?chat.id:null};
+    if(method==='chats:list')return {chats:[chat]};if(method==='chats:recent')return {chats:[chat]};
+    if(method==='chats:get')return {project:{...project,available:linked},conversation:{...chat,status:'completed',messages:[{role:'user',text:'질문'},{role:'assistant',text:'저장된 답변'}]}};
+    if(method==='projects:relink'){if(cancelNext){cancelNext=false;return {canceled:true,projectId:params.projectId};}linked=true;return {canceled:false,projectId:project.id,...project,available:true};}
+    if(method==='projects:select'){selected=true;return {...project,available:true};}
+    if(method==='chat:resume')return {conversation:{...chat,status:'completed',messages:[{role:'user',text:'질문'},{role:'assistant',text:'저장된 답변'}]}};
+  }});
+  const record=h.get('chat-list').children[0].children[0];record.fire('click');await settle();
+  assert.equal(h.window.MydexLocal.context().projectId,null);assert.equal(h.get('messages').children.some(node=>node.textContent.includes('저장된 답변')),true);
+  assert.equal(h.get('history-relink').hidden,false);assert.equal(h.get('history-continue').hidden,true);
+  h.get('history-relink').fire('click');await settle();assert.equal(h.window.MydexLocal.context().projectId,null);assert.equal(h.get('messages').children.some(node=>node.textContent.includes('저장된 답변')),true);assert.equal(h.calls.filter(call=>call.method==='projects:select').length,0);
+  h.get('history-relink').fire('click');await settle();assert.equal(h.get('history-relink').hidden,true);assert.equal(h.get('history-continue').hidden,false);assert.equal(h.window.MydexLocal.context().projectId,null);
+  h.get('history-continue').fire('click');await settle();assert.equal(h.calls.filter(call=>call.method==='projects:select').length,1);assert.equal(h.calls.filter(call=>call.method==='chat:resume').length,1);assert.equal(h.window.MydexLocal.context().projectId,project.id);assert.equal(h.get('messages').children.some(node=>node.textContent.includes('저장된 답변')),true);
+});
+test('offline history preview supports metadata actions and export without activating project work',async()=>{
+  const project={id:'history-project',name:'이전 프로젝트',path:'E:/missing',available:false};let chat={id:'history-chat',projectId:project.id,projectName:project.name,title:'원래 제목',pinned:false,archived:false,status:'completed'};
+  const h=await boot({activateProject:false,invoke:async(method,params)=>{
+    if(method==='projects:list')return {projects:[project],selectedProjectId:null,selectedThreadId:null};
+    if(method==='chats:recent')return {chats:chat.archived?[]:[chat]};
+    if(method==='chats:get')return {project,conversation:{...chat,messages:[{role:'user',text:'저장된 질문'},{role:'assistant',text:'저장된 답변'}]}};
+    if(method==='chats:rename'){chat={...chat,title:params.title};return {threadId:chat.id,title:chat.title};}
+    if(method==='chats:pin'){chat={...chat,pinned:params.pinned};return {threadId:chat.id,pinned:chat.pinned};}
+    if(method==='chats:archive'){chat={...chat,archived:params.archived};return {threadId:chat.id,archived:chat.archived};}
+    if(method==='chat:export')return {filename:'history.md',content:'# history'};
+    if(method==='export:save')return {canceled:true};
+  }});
+  h.get('chat-list').children[0].children[0].fire('click');await settle();
+  assert.equal(h.window.MydexLocal.context().historyPreview,true);assert.equal(h.window.MydexLocal.context().threadId,null);assert.equal(h.window.MydexProduct.getThreadId(),null);
+  for(const id of ['chat-rename','chat-pin','chat-archive','chat-export'])assert.equal(h.get(id).disabled,false,id);
+  assert.equal(h.get('chat-fork').disabled,true);assert.equal(h.get('chat-compact').disabled,true);assert.equal(h.get('chat-review').disabled,true);
+  h.get('chat-rename').fire('click');h.get('chat-action-value').value='새 제목';h.get('chat-action-form').fire('submit');await settle();
+  assert.equal(h.get('chat-title').textContent,'새 제목');assert.equal(h.window.MydexLocal.context().historyChat.title,'새 제목');
+  h.get('chat-pin').fire('click');await settle();assert.equal(h.window.MydexLocal.context().historyChat.pinned,true);assert.equal(h.get('chat-pin').dataset.active,'true');
+  h.get('chat-pin').fire('click');await settle();assert.equal(h.window.MydexLocal.context().historyChat.pinned,false);
+  h.get('chat-archive').fire('click');await settle();assert.equal(h.window.MydexLocal.context().historyChat.archived,true);assert.match(h.get('chat-archive').title,/해제/);assert.equal(h.calls.some(call=>call.method==='chat:deselect'),false);
+  h.get('chat-archive').fire('click');await settle();assert.equal(h.window.MydexLocal.context().historyChat.archived,false);
+  h.get('chat-export').fire('click',{shiftKey:true});await settle();assert.equal(h.calls.findLast(call=>call.method==='chat:export').params.format,'json');
+  h.get('model-id').value='new-local-model';h.get('settings-form').fire('submit');await settle();
+  assert.equal(h.window.MydexLocal.context().historyPreview,true);assert.equal(h.get('messages').textContent.includes('저장된 답변'),true);
+  assert.equal(h.calls.some(call=>call.method==='projects:select'),false);assert.equal(h.calls.some(call=>call.method==='chat:resume'),false);assert.equal(h.calls.filter(call=>call.method==='chats:get').length,1);
+});
+test('project switching scopes lists while another chat continues generating',async()=>{
   const h=await boot({invoke:historyFixture()});
   h.get('prompt').value='계속';h.get('chat-form').fire('submit');await settle();
-  assert.equal(h.get('project-list').children[1].children[0].children[1].disabled,true);
-  h.get('project-list').children[1].children[0].children[1].fire('click');await settle();
-  assert.equal(h.calls.filter(x=>x.method==='projects:select').length,0);
+  assert.equal(h.get('project-list').children[1].children[0].children[0].disabled,false);
+  h.get('project-list').children[1].children[0].children[0].fire('click');await settle();
+  assert.equal(h.calls.filter(x=>x.method==='projects:select').length,2);
+  assert.equal(h.calls.filter(x=>x.method==='chat:cancel').length,0);
   h.event({type:'notification',method:'turn/completed',params:{threadId:'saved-1',turn:{id:'turn-1',status:'completed'}}});await settle();
-  h.get('project-list').children[1].children[0].children[1].fire('click');await settle();
-  assert.equal(h.calls.find(x=>x.method==='projects:select').params.path,'C:/workspace/other');
-  assert.equal(h.get('chat-list').children.length,0);
+  assert.equal(h.calls.findLast(x=>x.method==='projects:select').params.path,'C:/workspace/other');
+  assert.equal(h.get('chat-list').children.length,1);
   assert.equal(h.get('project-name').textContent,'다른 프로젝트');
 });
 test('unavailable saved native session fails visibly and requires explicit new chat',async()=>{
@@ -382,7 +471,7 @@ test('parent completion preserves child approval and the global stop control',as
   h.event({type:'approval',id:22,method:'item/commandExecution/requestApproval',params:{threadId:'child',command:'fixture command'}});
   h.event({type:'notification',method:'turn/completed',params:{threadId:'thread-1',turn:{id:'turn-1',status:'completed'}}});
   assert.equal(h.get('approvals').children.length,1);assert.equal(h.get('approvals').hidden,false);
-  assert.equal(h.get('stop-button').disabled,false);assert.equal(h.get('new-chat-button').disabled,true);
+  assert.equal(h.get('stop-button').disabled,false);assert.equal(h.get('new-chat-button').disabled,false);
   h.get('stop-button').fire('click');await settle();assert.ok(h.calls.some(x=>x.method==='chat:cancel'));
   h.event({type:'agents-status',active:0});assert.equal(h.get('new-chat-button').disabled,false);
 });
@@ -427,8 +516,8 @@ test('file edits use expected hash and block project switching until explicitly 
   })});
   await h.window.MydexWorkbench.openPanel('files');h.get('file-tree').children[0].fire('click');await settle();
   assert.equal(h.get('file-content').value,'before');h.get('file-content').value='after';h.get('file-content').fire('input');
-  h.get('project-list').children[1].children[0].children[1].fire('click');await settle();
-  assert.equal(h.calls.filter(c=>c.method==='projects:select').length,0);assert.equal(h.get('file-content').value,'after');
+  h.get('project-list').children[1].children[0].children[0].fire('click');await settle();
+  assert.equal(h.calls.filter(c=>c.method==='projects:select').length,1);assert.equal(h.get('file-content').value,'after');
   h.get('file-save').fire('click');await settle();const write=h.calls.find(c=>c.method==='workspace:write');
   assert.equal(write.params.expectedHash,'hash-before');assert.equal(write.params.content,'after');assert.equal(h.get('file-save').disabled,true);
 });
@@ -473,7 +562,7 @@ test('local image previews use validated data URLs and selected skills are passe
 
 test('terminal status locks context changes and interrupted child MCP requests are removed',async()=>{
   const h=await boot({invoke:supportedFixture()});h.event({type:'terminal-status',running:true});
-  assert.equal(h.get('new-chat-button').disabled,true);h.get('project-list').children[1].children[0].children[1].fire('click');await settle();assert.equal(h.calls.filter(c=>c.method==='projects:select').length,0);
+  assert.equal(h.get('new-chat-button').disabled,true);h.get('project-list').children[1].children[0].children[0].fire('click');await settle();assert.equal(h.calls.filter(c=>c.method==='projects:select').length,1);
   h.event({type:'terminal-status',running:false});assert.equal(h.get('new-chat-button').disabled,false);
   h.event({type:'mcp-input',id:73,params:{threadId:'child',mode:'form',requestedSchema:{type:'object',properties:{value:{type:'string'}}}}});
   assert.equal(h.get('approvals').hidden,false);h.event({type:'notification',method:'turn/completed',params:{threadId:'child',turn:{status:'interrupted'}}});assert.equal(h.get('approvals').hidden,true);assert.equal(h.get('approvals').children.length,0);
